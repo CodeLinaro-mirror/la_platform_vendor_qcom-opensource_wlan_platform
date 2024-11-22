@@ -51,6 +51,9 @@
 #include <soc/qcom/subsystem_notif.h>
 #include <soc/qcom/subsystem_restart.h>
 #endif
+#if defined(CONFIG_HDM)
+#include <linux/hdm.h>
+#endif
 #include <linux/iommu.h>
 #include "qmi.h"
 #include "cnss_prealloc.h"
