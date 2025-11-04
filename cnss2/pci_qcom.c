@@ -232,6 +232,18 @@ static void cnss_pci_event_cb(struct msm_pcie_notify *notify)
 		break;
 	case MSM_PCIE_EVENT_LINKDOWN:
 		cnss_pr_dbg("PCI link down event callback\n");
+#ifdef CONFIG_SEC_SS_CNSS_FEATURE_SYSFS
+		plat_priv = pci_priv->plat_priv;
+		if (!plat_priv) {
+			cnss_pr_err("plat_priv is NULL\n");
+			return;
+		}
+
+		if (of_property_read_bool(plat_priv->plat_dev->dev.of_node,
+					  "cnss-enable-self-recovery") &&
+			!plat_priv->xdump_helper.wl_over_bt_enabled)
+			plat_priv->ctrl_params.quirks |= BIT(LINK_DOWN_SELF_RECOVERY);
+#endif
 		cnss_pci_handle_linkdown(pci_priv);
 		break;
 	case MSM_PCIE_EVENT_WAKEUP:
