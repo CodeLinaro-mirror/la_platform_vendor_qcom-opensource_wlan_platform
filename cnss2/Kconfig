@@ -209,3 +209,10 @@ config CNSS2_MHI_RDDM_TIMEOUT
 	  to MHI controller for RDDM dump collection timeout in panic path.
 	  Maximum allowed value is 1000000 (1 second).
 	  If set to 0, MHI will use its default timeout of 200ms.
+
+config AUTO_PROJECT
+	bool "Enable/Disable AUTO SP"
+	depends on CNSS2
+	depends on PCI
+	help
+	  This is used to specify AUTO SP.
