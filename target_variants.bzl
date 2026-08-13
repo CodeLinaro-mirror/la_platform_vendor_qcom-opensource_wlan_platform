@@ -20,6 +20,7 @@ targets = [
     "sun",
     "waipio",
     "vienna",
+    "shikra_auto",
 ]
 
 target_16k = [
