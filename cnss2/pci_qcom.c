@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved. */
 
+#include <linux/of_irq.h>
 #include "pci_platform.h"
 #include "debug.h"
 
@@ -596,6 +597,108 @@ int cnss_pci_get_msi_assignment(struct cnss_pci_data *pci_priv)
 	return 0;
 }
 
+static irqreturn_t cnss_pci_smmu_v3_interrupt_handler(
+					int irq, void *handler_token)
+{
+	u16 input_addr_offset = 0, rnw_offset = 0;
+	u32 low_addr_val = 0, high_addr_val = 0, rnw = 0;
+	u64 fault_addr = 0;
+	void __iomem *msg_addr = NULL;
+	struct cnss_pci_data *pci_priv =
+			(struct cnss_pci_data *)handler_token;
+
+	cnss_fatal_err("SMMU v3 fault intr received\n");
+
+	if (!pci_priv) {
+		cnss_pr_err("pci_priv is NULL\n");
+		return IRQ_HANDLED;
+	}
+
+	msg_addr = pci_priv->smmuv3_fault_msg_addr;
+	if (!msg_addr) {
+		cnss_fatal_err("smmuv3_fault_msg_addr is NULL\n");
+		return IRQ_HANDLED;
+	}
+
+	msg_addr = msg_addr +
+		offsetof(struct smmuv3_fault_backend_msg, fault_msg);
+	input_addr_offset =
+			offsetof(struct smmuv3_fault_msg, input_addr);
+	rnw_offset = offsetof(struct smmuv3_fault_msg, rnw);
+	low_addr_val = ioread32(msg_addr + input_addr_offset);
+	high_addr_val = ioread32(msg_addr + input_addr_offset + 4);
+	fault_addr = (u64)high_addr_val << 32 | low_addr_val;
+
+	rnw = ioread32(msg_addr + rnw_offset);
+
+	cnss_fatal_err("SMMU v3 fault happened with IOVA 0x%llx, rnw flag 0x%x\n",
+			fault_addr, rnw);
+
+	pci_priv->is_smmu_fault = true;
+	cnss_pci_update_status(pci_priv, CNSS_FW_DOWN);
+	cnss_force_fw_assert(&pci_priv->pci_dev->dev);
+
+	/* handshake mechanism to notify backend
+	 * about guest side completion.
+	 */
+	msg_addr = pci_priv->smmuv3_fault_msg_addr +
+		offsetof(struct smmuv3_fault_backend_msg,
+				guest_fault_handling_complete);
+	iowrite32(1, msg_addr);
+
+	return IRQ_HANDLED;
+}
+
+static int cnss_pci_init_smmu_v3(struct cnss_pci_data *pci_priv)
+{
+	int ret = 0, irq = 0;
+	struct resource *res;
+	struct cnss_plat_data *plat_priv = pci_priv->plat_priv;
+
+	ret = irq = of_irq_get_byname(
+			plat_priv->plat_dev->dev.of_node,
+			"smmu-v3-irq");
+	if (ret < 0) {
+		cnss_pr_err("smmu-v3-irq not found in DT, ret = %d\n",
+			    ret);
+		return ret;
+	}
+
+	cnss_pr_dbg("irq is %d\n", irq);
+
+	ret = devm_request_threaded_irq(
+				&plat_priv->plat_dev->dev, irq, NULL,
+				cnss_pci_smmu_v3_interrupt_handler,
+				IRQF_ONESHOT | IRQF_TRIGGER_HIGH,
+				"wlan-smmu-v3-irq", pci_priv);
+	if (ret) {
+		cnss_pr_err("Unable to register smmuv3 irq handler, ret = %d\n",
+			    ret);
+	} else {
+		res = platform_get_resource_byname(
+					plat_priv->plat_dev,
+					IORESOURCE_MEM,
+					"smmu-v3-fault-iomem");
+		if (res) {
+			pci_priv->smmuv3_fault_msg_addr =
+				devm_ioremap_resource(
+				&plat_priv->plat_dev->dev, res);
+			if (IS_ERR(pci_priv->smmuv3_fault_msg_addr)) {
+				ret = PTR_ERR(pci_priv->smmuv3_fault_msg_addr);
+				pci_priv->smmuv3_fault_msg_addr = NULL;
+				cnss_pr_err("Failed to ioremap smmu-v3-fault-iomem, ret = %d\n",
+					    ret);
+			}
+		} else {
+			cnss_pr_err("smmu-v3-fault-iomem not found in DT\n");
+			pci_priv->smmuv3_fault_msg_addr = NULL;
+			ret = -EINVAL;
+		}
+	}
+
+	return ret;
+}
+
 static int cnss_pci_smmu_fault_handler(struct iommu_domain *domain,
 				       struct device *dev, unsigned long iova,
 				       int flags, void *handler_token)
@@ -624,14 +727,22 @@ int cnss_pci_init_smmu(struct cnss_pci_data *pci_priv)
 	struct device_node *of_node;
 	struct resource *res;
 	const char *iommu_dma_type;
+	bool smmu_v3_enable = false;
 	u32 addr_win[2];
 	int ret = 0;
+
+	smmu_v3_enable = of_property_read_bool(
+		plat_priv->plat_dev->dev.of_node, "qcom,smmu-v3");
+	if (smmu_v3_enable) {
+		cnss_pr_dbg("Initializing SMMU v3\n");
+		return cnss_pci_init_smmu_v3(pci_priv);
+	}
 
 	of_node = of_parse_phandle(pci_dev->dev.of_node, "qcom,iommu-group", 0);
 	if (!of_node)
 		return ret;
 
-	cnss_pr_dbg("Initializing SMMU\n");
+	cnss_pr_dbg("Initializing SMMU v2\n");
 
 	pci_priv->iommu_domain = iommu_get_domain_for_dev(&pci_dev->dev);
 	ret = of_property_read_string(of_node, "qcom,iommu-dma",
