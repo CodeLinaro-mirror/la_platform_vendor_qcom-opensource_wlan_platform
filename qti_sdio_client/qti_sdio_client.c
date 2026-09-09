@@ -202,7 +202,7 @@ static void data_avail_worker(struct work_struct *work)
 	mutex_unlock(&work_lock);
 }
 
-void qti_client_queue_rx(int id, u8 *buf, unsigned int bytes)
+static void qti_client_queue_rx(int id, u8 *buf, unsigned int bytes)
 {
 	struct data_avail_node *data_node;
 
@@ -230,7 +230,7 @@ void qti_client_queue_rx(int id, u8 *buf, unsigned int bytes)
 	queue_work(qsb_wq, &data_node->work);
 }
 
-void qti_client_ul_xfer_cb(struct sdio_al_channel_handle *ch_handle,
+static void qti_client_ul_xfer_cb(struct sdio_al_channel_handle *ch_handle,
 				struct sdio_al_xfer_result *xfer, void *ctxt)
 {
 	struct qti_sdio_bridge *qsb = NULL;
@@ -249,7 +249,7 @@ void qti_client_ul_xfer_cb(struct sdio_al_channel_handle *ch_handle,
 	complete(tx_complete);
 }
 
-void qti_client_dl_xfer_cb(struct sdio_al_channel_handle *ch_handle,
+static void qti_client_dl_xfer_cb(struct sdio_al_channel_handle *ch_handle,
 				struct sdio_al_xfer_result *xfer, void *ctxt)
 {
 	struct qti_sdio_bridge *qsb = NULL;
@@ -267,7 +267,7 @@ void qti_client_dl_xfer_cb(struct sdio_al_channel_handle *ch_handle,
 	qti_client_queue_rx(cl_data->id, xfer->buf_addr, (int)(uintptr_t)ctxt);
 }
 
-void qti_client_data_avail_cb(struct sdio_al_channel_handle *ch_handle,
+static void qti_client_data_avail_cb(struct sdio_al_channel_handle *ch_handle,
 							unsigned int bytes)
 {
 	int ret = 0;
@@ -759,7 +759,7 @@ static const struct file_operations qsb_dev_ops = {
 	.poll = qsb_dev_poll,
 };
 
-int qti_client_debug_init(int id)
+static int qti_client_debug_init(int id)
 {
 	int ret = -EINVAL;
 	char name[32] = {0};
@@ -786,7 +786,7 @@ out:
 	return ret;
 }
 
-void qti_client_debug_deinit(int id)
+static void qti_client_debug_deinit(int id)
 {
 	struct qti_sdio_bridge *qsb = NULL;
 

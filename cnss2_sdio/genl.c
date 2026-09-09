@@ -117,7 +117,7 @@ static char *err_type_to_str(err_type type)
 	}
 };
 
-void cnss_parse_fw_bin(struct meson_dump_data *meson_core)
+static void cnss_parse_fw_bin(struct meson_dump_data *meson_core)
 {
 	coredump *core_data;
 	mthr mth_data;
