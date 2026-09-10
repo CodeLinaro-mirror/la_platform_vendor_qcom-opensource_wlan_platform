@@ -168,7 +168,7 @@ static void qcn_sdio_debugfs_destroy(void);
 #define	SDIO_STUFF_MASK		1
 #define	SDIO_BLOCKSZ_MASK	0x1FF
 #define	SDIO_DATA_MASK		0xFF
-#define QCN_SDIO_LP_LHI_LEVENT_TIMEOUT 100
+#define QCN_SDIO_LP_LHI_LEVENT_TIMEOUT 500
 
 static inline
 void qcn_sdio_set_cmd53_arg(u32 *arg, u8 rw, u8 func, u8 mode, u8 opcode,
