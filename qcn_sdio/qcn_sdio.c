@@ -521,7 +521,8 @@ static int qcn_sdio_suspend(struct device *dev)
 done:
 	qcn_pr_info("wlan_suspend=%llu us bus_suspend=%llu us ret=%d\n",
 		    ts_pm, ts_bus, ret);
-	return ret;
+
+	return ret ? -EBUSY : 0;
 }
 
 static int qcn_sdio_bus_resume(struct device *dev)
@@ -604,7 +605,7 @@ static int qcn_sdio_resume(struct device *dev)
 done:
 	qcn_pr_info("bus_resume=%llu us wlan_resume=%llu us ret=%d\n",
 		    ts_bus, ts_pm, ret);
-	return ret;
+	return ret ? -EBUSY : 0;
 }
 
 static int qcn_sdio_runtime_resume(struct device *dev)
@@ -630,7 +631,7 @@ static int qcn_sdio_runtime_resume(struct device *dev)
 done:
 	qcn_pr_info("bus_resume=%llu us wlan_resume=%llu us ret=%d\n",
 		    ts_bus, ts_pm, ret);
-	return ret;
+	return ret ? -EBUSY : 0;
 }
 
 static int qcn_sdio_runtime_suspend(struct device *dev)
@@ -670,7 +671,7 @@ static int qcn_sdio_runtime_suspend(struct device *dev)
 done:
 	qcn_pr_info("wlan_suspend=%llu us bus_suspend=%llu us ret=%d\n",
 		    ts_pm, ts_bus, ret);
-	return ret;
+	return ret ? -EBUSY : 0;
 }
 
 static int qcn_sdio_runtime_idle(struct device *dev)
