@@ -561,6 +561,26 @@ static int qcn_sdio_bus_resume(struct device *dev)
 	 */
 	while (try_cnt++ < MAX_RETRY_CNT) {
 		sdio_claim_host(sdio_ctxt->func);
+
+		/* Detect concurrent FW self-wake via OOB; skip DAT1 toggle. */
+		if (atomic_xchg(&sdio_ctxt->oob_wake_irq, 0)) {
+			sdio_release_host(sdio_ctxt->func);
+			qcn_pr_info("OOB arrived before DAT1 toggle (try %d), skipping toggle\n",
+				    try_cnt);
+			disable_oob_interupts();
+			enable_irq(sdio_gpio_info->wake_irq);
+			ret = wait_for_completion_timeout(
+				&meson_resume_complete,
+				msecs_to_jiffies(QCN_SDIO_LP_LHI_LEVENT_TIMEOUT));
+			if (!ret) {
+				qcn_pr_err("FW resume timed out after late OOB detection\n");
+				schedule_work(&qcn_sdio_fw_assert_work);
+				return -ETIMEDOUT;
+			}
+			qcn_pr_info("Target resumed via OOB (late detect, try %d)\n", try_cnt);
+			return 0;
+		}
+
 		qcn_pr_info("toggling DAT1 GPIO pin\n");
 		sdhci_msm_toggle_dat1_gpio(sdio_ctxt->func);
 		sdio_release_host(sdio_ctxt->func);
@@ -1084,10 +1104,9 @@ static void qcn_sdio_gpio_irq_work_handler(struct work_struct *work)
 	qcn_pr_info("OOB intr work called %d times pid %d, rtpm %d\n", cnt++,
 		!in_interrupt() ? current->pid : 0, atomic_read(&rtpm_suspend));
 
-	/* FW triggered resume via OOB while in RTPM suspend */
+	/* FW triggered resume via OOB while in RTPM suspend. */
 	if (atomic_read(&target_suspended) && atomic_read(&rtpm_suspend)) {
 		qcn_pr_info("FW triggered resume in RTPM\n");
-		atomic_set(&sdio_ctxt->oob_wake_irq, 1);
 		pm_runtime_resume(&sdio_ctxt->func->dev);
 		return;
 	}
@@ -1120,6 +1139,12 @@ static irqreturn_t _qcn_sdio_irq_handler(int irq, void *dev_id)
 		atomic_set(&target_suspended, 0);
 		return IRQ_HANDLED;
 	}
+
+	/* Set oob_wake_irq in IRQ context for RTPM case so bus_resume
+	 * sees it before DAT1 toggle.
+	 */
+	if (atomic_read(&target_suspended) && atomic_read(&rtpm_suspend))
+		atomic_set(&sdio_ctxt->oob_wake_irq, 1);
 
 	queue_work(sdio_ctxt->qcn_sdio_gpio_irq_wq, &sdio_ctxt->qcn_sdio_gpio_irq_w);
 	return IRQ_HANDLED;
