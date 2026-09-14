@@ -118,6 +118,8 @@ static atomic_t xport_status;
 static atomic_t meson_card_state;
 static atomic_t target_suspended;
 static atomic_t rtpm_suspend;
+static atomic_t oob_irq_enabled;
+static atomic_t fw_suspend_rejected;
 static spinlock_t async_lock;
 static void *ipc_log_ctxt;
 static void qcn_sdio_fw_assert(struct work_struct *work);
@@ -169,6 +171,7 @@ static void qcn_sdio_debugfs_destroy(void);
 #define	SDIO_BLOCKSZ_MASK	0x1FF
 #define	SDIO_DATA_MASK		0xFF
 #define QCN_SDIO_LP_LHI_LEVENT_TIMEOUT 500
+#define QCN_SDIO_RESUME_SUSPEND_WINDOW_MS 15
 
 static inline
 void qcn_sdio_set_cmd53_arg(u32 *arg, u8 rw, u8 func, u8 mode, u8 opcode,
@@ -462,6 +465,12 @@ static int qcn_sdio_bus_suspend(struct device *dev)
 
 	sdio_set_host_pm_flags(sdio_ctxt->func, MMC_PM_KEEP_POWER);
 
+	flush_work(&sdio_ctxt->qcn_sdio_gpio_irq_w);
+	atomic_set(&fw_suspend_rejected, 0);
+
+	if (!atomic_xchg(&oob_irq_enabled, 1))
+		enable_irq(sdio_gpio_info->wake_irq);
+
 	ret = enable_oob_interupts();
 	if (ret)
 		return ret;
@@ -475,8 +484,15 @@ static int qcn_sdio_bus_suspend(struct device *dev)
 	ret = wait_for_completion_timeout(&meson_suspend_allowed,
 			msecs_to_jiffies(QCN_SDIO_LP_LHI_LEVENT_TIMEOUT));
 	if (!ret) {
-		pr_err("Didn't get allow response from Meson\n");
+		pr_err("Didn't get allow response from Meson, gpio=%d\n",
+		       gpio_get_value(sdio_gpio_info->wake_gpio));
 		ret = -ETIMEDOUT;
+		goto disable_oob;
+	}
+
+	if (atomic_read(&fw_suspend_rejected)) {
+		pr_err("FW rejected suspend request\n");
+		ret = -EBUSY;
 		goto disable_oob;
 	}
 
@@ -499,6 +515,10 @@ static int qcn_sdio_suspend(struct device *dev)
 			qcn_pr_err("Failed to set PM flags: %d\n", ret);
 		goto done;
 	}
+
+	qcn_pr_info("system suspend enter\n");
+
+	msleep(QCN_SDIO_RESUME_SUSPEND_WINDOW_MS);
 
 	reinit_completion(&meson_suspend_allowed);
 
@@ -543,7 +563,8 @@ static int qcn_sdio_bus_resume(struct device *dev)
 		qcn_pr_info("No need to toggle DAT1, OOB intr was received\n");
 		disable_oob_interupts();
 		atomic_set(&sdio_ctxt->oob_wake_irq, 0);
-		enable_irq(sdio_gpio_info->wake_irq);
+		if (!atomic_xchg(&oob_irq_enabled, 1))
+			enable_irq(sdio_gpio_info->wake_irq);
 		ret = wait_for_completion_timeout(
 			&meson_resume_complete,
 			msecs_to_jiffies(QCN_SDIO_LP_LHI_LEVENT_TIMEOUT));
@@ -568,7 +589,8 @@ static int qcn_sdio_bus_resume(struct device *dev)
 			qcn_pr_info("OOB arrived before DAT1 toggle (try %d), skipping toggle\n",
 				    try_cnt);
 			disable_oob_interupts();
-			enable_irq(sdio_gpio_info->wake_irq);
+			if (!atomic_xchg(&oob_irq_enabled, 1))
+				enable_irq(sdio_gpio_info->wake_irq);
 			ret = wait_for_completion_timeout(
 				&meson_resume_complete,
 				msecs_to_jiffies(QCN_SDIO_LP_LHI_LEVENT_TIMEOUT));
@@ -593,7 +615,9 @@ static int qcn_sdio_bus_resume(struct device *dev)
 					qcn_pr_err("Failed to resume target, Retrying\n");
 					continue;
 			}
-			qcn_pr_err("Failed to resume target after %d attempts\n", MAX_RETRY_CNT);
+			qcn_pr_err("Failed to resume target after %d attempts, gpio=%d\n",
+				   MAX_RETRY_CNT,
+				   gpio_get_value(sdio_gpio_info->wake_gpio));
 			schedule_work(&qcn_sdio_fw_assert_work);
 			return -ETIMEDOUT;
 		}
@@ -979,6 +1003,8 @@ static int qcn_read_meta_info(void)
 			complete(&meson_suspend_allowed);
 			break;
 		case LHI_LP_EVENT_RSP_REJECT:
+			atomic_set(&fw_suspend_rejected, 1);
+			complete(&meson_suspend_allowed);
 			break;
 		case LHI_LP_EVENT_RSP_RESUMED:
 			complete(&meson_resume_complete);
@@ -1115,7 +1141,8 @@ static void qcn_sdio_gpio_irq_work_handler(struct work_struct *work)
 	qcn_sdio_irq_handler(sdio_ctxt->func);
 	qcn_pr_info("OOB intr done, re-enabling OOB intr pid %d\n",
 		!in_interrupt() ? current->pid : 0);
-	enable_irq(sdio_gpio_info->wake_irq);
+	if (!atomic_xchg(&oob_irq_enabled, 1))
+		enable_irq(sdio_gpio_info->wake_irq);
 }
 
 static irqreturn_t _qcn_sdio_irq_handler(int irq, void *dev_id)
@@ -1125,6 +1152,7 @@ static irqreturn_t _qcn_sdio_irq_handler(int irq, void *dev_id)
 	qcn_pr_info("Received OOB intr %d times, SDIO LPM state %d\n", count++,
 						atomic_read(&target_suspended));
 	disable_irq_nosync(irq);
+	atomic_set(&oob_irq_enabled, 0);
 
 	/* FW triggered resume:
 	 * Case1: full APPS suspended:  wakeup the SDIO dev, dpm_resume()
@@ -1363,6 +1391,7 @@ static int qcn_sdio_wake_gpio_init(struct platform_device *pdev)
 		qcn_pr_err("Failed to request gpio wake IRQ, err = %d\n", ret);
 		goto free_gpio;
 	}
+	atomic_set(&oob_irq_enabled, 1);
 
 	ret = enable_irq_wake(sdio_gpio_info->wake_irq);
 	if (ret) {
