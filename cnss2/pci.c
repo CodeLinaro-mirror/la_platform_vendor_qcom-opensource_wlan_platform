@@ -58,7 +58,8 @@
 #define MANGO_PATH_PREFIX		"mango/"
 #define PEACH_PATH_PREFIX		"peach/"
 #define COLOGNE_PATH_PREFIX		"wcn7760/"
-#define FIG_PATH_PREFIX		"fig/"
+#define FIG_PATH_PREFIX			"fig/"
+#define PLUM_PATH_PREFIX		"plum/"
 #define DEFAULT_PHY_M3_FILE_NAME	"m3.bin"
 #define DEFAULT_AUX_FILE_NAME		"aux_ucode.elf"
 #define AUX_V2_FILE_NAME		"aux_ucode20.elf"
@@ -1279,6 +1280,7 @@ void cnss_pci_controller_set_base(struct cnss_pci_data *pci_priv)
 	case KIWI_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		break;
 	default:
 		return;
@@ -3489,6 +3491,7 @@ static int cnss_pci_get_device_timestamp(struct cnss_pci_data *pci_priv,
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		cnss_pci_reg_read(pci_priv, PCIE_MHI_TIME_LOW, &low);
 		cnss_pci_reg_read(pci_priv, PCIE_MHI_TIME_HIGH, &high);
 		break;
@@ -3513,6 +3516,7 @@ static void cnss_pci_enable_time_sync_counter(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		return;
 	default:
 		break;
@@ -3530,6 +3534,7 @@ static void cnss_pci_clear_time_sync_counter(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		return;
 	default:
 		break;
@@ -3552,6 +3557,7 @@ static void cnss_pci_time_sync_reg_update(struct cnss_pci_data *pci_priv,
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		/* Use the next two shadow registers after host's usage */
 		time_reg_low = PCIE_SHADOW_REG_VALUE_0 +
 				(pci_priv->plat_priv->num_shadow_regs_v3 *
@@ -3673,6 +3679,7 @@ static int cnss_pci_start_time_sync_update(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		break;
 	default:
 		return -EOPNOTSUPP;
@@ -4493,6 +4500,7 @@ int cnss_pci_dev_powerup(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		ret = cnss_qca6290_powerup(pci_priv);
 		break;
 	default:
@@ -4711,8 +4719,13 @@ int cnss_wlan_register_driver(struct cnss_wlan_driver *driver_ops)
 				}
 				if (plat_priv->device_id == FIG_DEVICE_ID &&
 				    driver_ops->chip_version != 2) {
-					cnss_pr_err("WLAN HW disabled. fig_v2 only supported\n");
-					return -ENODEV;
+						cnss_pr_err("WLAN HW disabled. fig_v2 only supported\n");
+						return -ENODEV;
+				}
+				if (plat_priv->device_id == PLUM_DEVICE_ID &&
+				    driver_ops->chip_version != 2) {
+						cnss_pr_err("WLAN HW disabled. plum_v2 only supported\n");
+						return -ENODEV;
 				}
 				cnss_pr_info("WLAN register driver deferred for device ID: 0x%x due to HW disable\n",
 					     id_table->device);
@@ -5676,6 +5689,7 @@ int cnss_pci_force_wake_request_sync(struct device *dev, int timeout_us)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		break;
 	default:
 		return 0;
@@ -5729,6 +5743,7 @@ int cnss_pci_is_device_awake(struct device *dev)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		break;
 	default:
 		return 0;
@@ -5760,6 +5775,7 @@ int cnss_pci_force_wake_release(struct device *dev)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		break;
 	default:
 		return 0;
@@ -6084,6 +6100,10 @@ static void __cnss_pci_add_fw_prefix_name(struct cnss_pci_data *pci_priv,
 		scnprintf(prefix_name, MAX_FIRMWARE_NAME_LEN,
 			  FIG_PATH_PREFIX "%s", name);
 		break;
+	case PLUM_DEVICE_ID:
+		scnprintf(prefix_name, MAX_FIRMWARE_NAME_LEN,
+			  PLUM_PATH_PREFIX "%s", name);
+		break;
 	default:
 		scnprintf(prefix_name, MAX_FIRMWARE_NAME_LEN, "%s", name);
 		break;
@@ -6191,7 +6211,8 @@ int cnss_pci_load_tme_patch(struct cnss_pci_data *pci_priv)
 	const struct firmware *fw_entry;
 	int ret = 0;
 
-	if (pci_priv->device_id != FIG_DEVICE_ID) {
+	if (pci_priv->device_id != FIG_DEVICE_ID &&
+	    pci_priv->device_id != PLUM_DEVICE_ID) {
 		cnss_pr_dbg("TME-L not supported for device ID: (0x%x)\n",
 			    pci_priv->device_id);
 		return 0;
@@ -6270,7 +6291,8 @@ int cnss_pci_load_tme_opt_file(struct cnss_pci_data *pci_priv,
 	const struct firmware *fw_entry;
 	int ret = 0;
 
-	if (pci_priv->device_id != FIG_DEVICE_ID) {
+	if (pci_priv->device_id != FIG_DEVICE_ID &&
+	    pci_priv->device_id != PLUM_DEVICE_ID) {
 		cnss_pr_dbg("TME-L not supported for device ID: (0x%x)\n",
 			    pci_priv->device_id);
 		return 0;
@@ -6567,6 +6589,7 @@ int cnss_pci_load_m3(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		switch (plat_priv->device_version.major_version) {
 		case FW_V2_NUMBER:
 			phy_filename = PHY_UCODE_V2_FILE_NAME;
@@ -7323,6 +7346,7 @@ static int cnss_pci_enable_bus(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		pci_priv->dma_bit_mask = PCI_DMA_MASK_36_BIT;
 		break;
 	default:
@@ -8355,6 +8379,7 @@ static int cnss_pci_update_fw_name(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		switch (plat_priv->device_version.major_version) {
 		case FW_V2_NUMBER:
 				cnss_pci_add_fw_prefix_name(pci_priv,
@@ -8795,6 +8820,7 @@ static void cnss_set_standard_elf(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		is_standard_elf = true;
 		break;
 	default:
@@ -8836,6 +8862,7 @@ static bool cnss_is_tme_supported(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		return true;
 	default:
 		return false;
@@ -9549,6 +9576,7 @@ static int cnss_pci_probe(struct pci_dev *pci_dev,
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		if ((cnss_is_dual_wlan_enabled() &&
 		     plat_priv->enumerate_done) || !cnss_is_dual_wlan_enabled())
 			cnss_pci_set_wlaon_pwr_ctrl(pci_priv, false, false,
@@ -9630,6 +9658,7 @@ static void cnss_pci_remove(struct pci_dev *pci_dev)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		cnss_pci_wake_gpio_deinit(pci_priv);
 		cnss_timer_delete(&pci_priv->boot_debug_timer);
 		cnss_del_rddm_timer(pci_priv);
@@ -9663,6 +9692,7 @@ static const struct pci_device_id cnss_pci_id_table[] = {
 	{ PEACH_VENDOR_ID, PEACH_DEVICE_ID, PCI_ANY_ID, PCI_ANY_ID },
 	{ COLOGNE_VENDOR_ID, COLOGNE_DEVICE_ID, PCI_ANY_ID, PCI_ANY_ID },
 	{ FIG_VENDOR_ID, FIG_DEVICE_ID, PCI_ANY_ID, PCI_ANY_ID },
+	{ PLUM_VENDOR_ID, PLUM_DEVICE_ID, PCI_ANY_ID, PCI_ANY_ID },
 	{ 0 }
 };
 MODULE_DEVICE_TABLE(pci, cnss_pci_id_table);
