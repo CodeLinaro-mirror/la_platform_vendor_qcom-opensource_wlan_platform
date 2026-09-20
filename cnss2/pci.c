@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2026 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/completion.h>
@@ -110,8 +110,6 @@ static DEFINE_SPINLOCK(time_sync_lock);
 
 #define MHI_SUSPEND_RETRY_MAX_TIMES		3
 #define MHI_SUSPEND_RETRY_DELAY_US		5000
-
-#define BOOT_DEBUG_TIMEOUT_MS			7000
 
 #define HANG_DATA_LENGTH		384
 #define HST_HANG_DATA_OFFSET		((3 * 1024 * 1024) - HANG_DATA_LENGTH)
@@ -8298,6 +8296,8 @@ static int cnss_pci_update_fw_name(struct cnss_pci_data *pci_priv)
 
 static char *cnss_mhi_notify_status_to_str(enum mhi_callback status)
 {
+	const char *extra_str;
+
 	switch (status) {
 	case MHI_CB_IDLE:
 		return "IDLE";
@@ -8315,7 +8315,8 @@ static char *cnss_mhi_notify_status_to_str(enum mhi_callback status)
 		return "FW_FALLBACK";
 #endif
 	default:
-		return "UNKNOWN";
+		extra_str = cnss_pci_mhi_notify_status_extra_to_str(status);
+		return extra_str ? (char *)extra_str : "UNKNOWN";
 	}
 };
 
@@ -8485,6 +8486,8 @@ static void cnss_mhi_notify_status(struct mhi_controller *mhi_ctrl,
 #endif
 
 	default:
+		if (cnss_pci_mhi_notify_status_extra(pci_priv, reason))
+			return;
 		cnss_pr_err("Unsupported MHI status cb reason: %d\n", reason);
 		return;
 	}
