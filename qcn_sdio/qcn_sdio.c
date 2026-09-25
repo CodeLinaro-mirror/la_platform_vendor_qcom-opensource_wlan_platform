@@ -78,6 +78,8 @@ struct qcn_sdio {
 	const struct sdio_device_id *id;
 	struct qcn_sdio_ch_info *ch[QCN_SDIO_CH_MAX];
 	atomic_t ch_status[QCN_SDIO_CH_MAX];
+	atomic_t ch_draining[QCN_SDIO_CH_MAX]; /* set during deregister to block new enqueues */
+	atomic_t wlan_ch_draining; /* 1 while WLAN thread-stop sequence is active; reset after last WLAN ch freed */
 	spinlock_t lock_free_q;
 	spinlock_t lock_wait_q;
 	spinlock_t lock_comp_q;
@@ -132,6 +134,8 @@ static bool htc_ready;
 static int qcn_create_sysfs(struct device *dev);
 static void qcn_sdio_debugfs_create(void);
 static void qcn_sdio_debugfs_destroy(void);
+static int qcn_sdio_start_rw_thread(void);
+static int qcn_sdio_start_rw_comp_thread(void);
 
 #if (QCN_SDIO_META_VER_0)
 #define	META_INFO(event, data)						  \
@@ -247,6 +251,7 @@ static void qcn_sdio_purge_rw_comp_buff(void)
 					struct qcn_sdio_rw_comp_info, list);
 		list_del(&rw_comp->list);
 		spin_unlock_bh(&sdio_ctxt->lock_comp_q);
+		qcn_sdio_free_rw_req(rw_comp->rw_req);
 		kfree(rw_comp);
 		spin_lock_bh(&sdio_ctxt->lock_comp_q);
 	}
@@ -773,7 +778,18 @@ static int qcn_read_crq_info(void)
 		if (cid == 1)
 			htc_ready = true;
 
-		if (!sdio_ctxt->ch[cid]) {
+		/*
+		 * Take a reference before touching ch[cid].  -1 means deregistered;
+		 * >=0 is the live reader count.  Multiple callers (IRQ + comp thread)
+		 * can hold refs concurrently.
+		 *
+		 * When ch_status == -1 (deregistered) we fall into the pending-enqueue
+		 * path below.  Do NOT check ch_draining before this: an HTC ready that
+		 * arrives on CH_1 before sdio_al_register_channel() must still reach
+		 * the pending path so sdio_al_process_pending_irq() can replay it after
+		 * the channel is registered.
+		 */
+		if (!atomic_add_unless(&sdio_ctxt->ch_status[cid], 1, -1)) {
 			qcn_pr_err("Client Id not initialized %d\n", cid);
 			if (cid != QCN_SDIO_CH_1)
 				return -EINVAL;
@@ -795,10 +811,19 @@ static int qcn_read_crq_info(void)
 			return -EINVAL;
 		}
 
+		/* ref held: ch[cid] is valid and stable.
+		 * Reject if the channel is in the deregister drain window (Phase A
+		 * thread-stop complete but Phase B ch_status CAS to -1 not yet done).
+		 */
+		if (atomic_read(&sdio_ctxt->ch_draining[cid])) {
+			atomic_dec(&sdio_ctxt->ch_status[cid]);
+			return -ENODEV;
+		}
 		switch (temp) {
 		case QCN_SDIO_CRQ_START:
 			sdio_ctxt->ch[cid]->ts_irq_rx = qcn_sdio_get_timestamp();
 			sdio_ctxt->ch[cid]->crq_len = len;
+			atomic_dec(&sdio_ctxt->ch_status[cid]);
 			return ret;
 		case QCN_SDIO_CRQ_END:
 			sdio_ctxt->ch[cid]->crq_len += len;
@@ -812,6 +837,7 @@ static int qcn_read_crq_info(void)
 		if (sdio_ctxt->ch[cid]->ch_data.dl_data_avail_cb)
 			sdio_ctxt->ch[cid]->ch_data.dl_data_avail_cb(ch_handle,
 					sdio_ctxt->ch[cid]->crq_len);
+		atomic_dec(&sdio_ctxt->ch_status[cid]);
 	}
 
 	return ret;
@@ -1239,11 +1265,19 @@ static void qcn_sdio_process_rw_req(struct qcn_sdio_rw_info *rw_req,
 {
 	struct sdio_al_channel_handle *ch_handle = NULL;
 
-	if (!sdio_ctxt->ch[rw_req->cid]) {
-		qcn_pr_err("req dir %d cid %d channel is not registered",
-				rw_req->dir, rw_req->cid);
-		goto free_rw_req;
+	/*
+	 * Take a reference (ch_status -1 means deregistered; >=0 is the live
+	 * reader count).  atomic_add_unless increments only when ch_status != -1,
+	 * allowing multiple callers to hold refs concurrently.  deregister's
+	 * cmpxchg(0,-1) loop waits for the count to drain before freeing ch_info.
+	 */
+	if (!atomic_add_unless(&sdio_ctxt->ch_status[rw_req->cid], 1, -1)) {
+		qcn_pr_err("req dir %d cid %d channel deregistered",
+			   rw_req->dir, rw_req->cid);
+		goto done;
 	}
+
+	/* ref held: ch[cid] is stable, deregister cannot free ch_info */
 	ch_handle = &sdio_ctxt->ch[rw_req->cid]->ch_handle;
 	if (rw_req->dir == SDIO_AL_RX &&
 			sdio_ctxt->ch[rw_req->cid]->ch_data.dl_xfer_cb) {
@@ -1258,9 +1292,8 @@ static void qcn_sdio_process_rw_req(struct qcn_sdio_rw_info *rw_req,
 		sdio_ctxt->ch[rw_req->cid]->ch_data.dl_data_avail_cb(
 				ch_handle, rw_req->len);
 	}
-free_rw_req:
-	if (sdio_ctxt->ch[rw_req->cid])
-		atomic_set(&sdio_ctxt->ch_status[rw_req->cid], 0);
+	atomic_dec(&sdio_ctxt->ch_status[rw_req->cid]);
+done:
 	qcn_sdio_record_rw_history(rw_req, result);
 	qcn_sdio_free_rw_req(rw_req);
 	atomic_dec(&sdio_ctxt->wait_list_count);
@@ -1461,7 +1494,9 @@ int qcn_sdio_probe(struct sdio_func *func, const struct sdio_device_id *id)
 	for (ret = 0; ret < QCN_SDIO_CH_MAX; ret++) {
 		sdio_ctxt->ch[ret] = NULL;
 		atomic_set(&sdio_ctxt->ch_status[ret], -1);
+		atomic_set(&sdio_ctxt->ch_draining[ret], 0);
 	}
+	atomic_set(&sdio_ctxt->wlan_ch_draining, 0);
 
 	spin_lock_init(&sdio_ctxt->lock_free_q);
 	spin_lock_init(&sdio_ctxt->lock_wait_q);
@@ -1469,29 +1504,10 @@ int qcn_sdio_probe(struct sdio_func *func, const struct sdio_device_id *id)
 	spin_lock_init(&sdio_ctxt->lock_history);
 	spin_lock_init(&async_lock);
 	INIT_WORK(&sdio_ctxt->qcn_sdio_gpio_irq_w, qcn_sdio_gpio_irq_work_handler);
-	sema_init(&sdio_ctxt->sem_rw_thread, 0);
-	sdio_ctxt->rw_shutdown = 0;
-	sdio_ctxt->rw_thread = kthread_create(qcn_sdio_rw_thread,
-					      sdio_ctxt,
-					      "qcn_sdio_rw");
-	if (IS_ERR(sdio_ctxt->rw_thread)) {
-		qcn_pr_err("Could not create rw thread");
+	if (qcn_sdio_start_rw_thread())
 		goto err;
-	}
-	set_user_nice(sdio_ctxt->rw_thread, -20);
-	wake_up_process(sdio_ctxt->rw_thread);
-
-	sema_init(&sdio_ctxt->sem_rw_comp_thread, 0);
-	sdio_ctxt->rw_comp_shutdown = 0;
-	sdio_ctxt->rw_comp_thread = kthread_create(qcn_sdio_rw_comp_thread,
-						   sdio_ctxt,
-						   "qcn_sdio_rw_comp");
-	if (IS_ERR(sdio_ctxt->rw_comp_thread)) {
-		qcn_pr_err("Could not create rw comp thread");
+	if (qcn_sdio_start_rw_comp_thread())
 		goto err;
-	}
-	set_user_nice(sdio_ctxt->rw_comp_thread, -19);
-	wake_up_process(sdio_ctxt->rw_comp_thread);
 	INIT_LIST_HEAD(&sdio_ctxt->rw_free_q);
 	INIT_LIST_HEAD(&sdio_ctxt->rw_wait_q);
 	INIT_LIST_HEAD(&sdio_ctxt->rw_comp_q);
@@ -1573,6 +1589,41 @@ static void qcn_sdio_stop_rw_comp_thread(void)
 	}
 }
 
+static int qcn_sdio_start_rw_thread(void)
+{
+	sema_init(&sdio_ctxt->sem_rw_thread, 0);
+	sdio_ctxt->rw_shutdown = 0;
+	sdio_ctxt->rw_thread = kthread_create(qcn_sdio_rw_thread,
+					      sdio_ctxt, "qcn_sdio_rw");
+	if (IS_ERR(sdio_ctxt->rw_thread)) {
+		qcn_pr_err("Could not create rw thread");
+		sdio_ctxt->rw_thread = NULL;
+		return -ENOMEM;
+	}
+	set_user_nice(sdio_ctxt->rw_thread, -20);
+	wake_up_process(sdio_ctxt->rw_thread);
+	/* kick thread for any items enqueued during the stop window */
+	if (atomic_read(&sdio_ctxt->wait_list_count))
+		up(&sdio_ctxt->sem_rw_thread);
+	return 0;
+}
+
+static int qcn_sdio_start_rw_comp_thread(void)
+{
+	sema_init(&sdio_ctxt->sem_rw_comp_thread, 0);
+	sdio_ctxt->rw_comp_shutdown = 0;
+	sdio_ctxt->rw_comp_thread = kthread_create(qcn_sdio_rw_comp_thread,
+						   sdio_ctxt, "qcn_sdio_rw_comp");
+	if (IS_ERR(sdio_ctxt->rw_comp_thread)) {
+		qcn_pr_err("Could not create rw comp thread");
+		sdio_ctxt->rw_comp_thread = NULL;
+		return -ENOMEM;
+	}
+	set_user_nice(sdio_ctxt->rw_comp_thread, -19);
+	wake_up_process(sdio_ctxt->rw_comp_thread);
+	return 0;
+}
+
 static void qcn_sdio_remove(struct sdio_func *func)
 {
 	struct qcn_sdio_client_info *cinfo = NULL;
@@ -1606,6 +1657,13 @@ static void qcn_sdio_remove(struct sdio_func *func)
 		mutex_lock(&lock);
 	}
 	mutex_unlock(&lock);
+
+	/* If surprise removal hit while WLAN channels were still registered,
+	 * sdio_al_deregister_channel() will have restarted the threads as part
+	 * of keeping TTY alive.  Stop them now before freeing sdio_ctxt.
+	 */
+	qcn_sdio_stop_rw_thread();
+	qcn_sdio_stop_rw_comp_thread();
 
 	qcn_sdio_pm_runtime_deinit(func);
 	qcn_sdio_debugfs_destroy();
@@ -1842,39 +1900,177 @@ struct sdio_al_channel_handle *sdio_al_register_channel(
 	ch_info->chandle = &client_info->cli_handle;
 	list_add_tail(&ch_info->ch_list, &client_info->ch_head);
 	sdio_ctxt->ch[ch_info->ch_handle.channel_id] = ch_info;
+	atomic_set(&sdio_ctxt->ch_draining[ch_info->ch_handle.channel_id], 0);
 	atomic_set(&sdio_ctxt->ch_status[ch_info->ch_handle.channel_id], 0);
 
 	return &ch_info->ch_handle;
 }
 EXPORT_SYMBOL(sdio_al_register_channel);
 
+static void qcn_sdio_flush_ch_rw_reqs(u32 cid)
+{
+	struct qcn_sdio_rw_info *rw_req = NULL, *tmp = NULL;
+	struct qcn_sdio_rw_comp_info *rw_comp = NULL, *ctmp = NULL;
+	struct sdio_al_xfer_result fail_result = {
+		.buf_addr = NULL,
+		.xfer_len = 0,
+		.xfer_status = -ENODEV,
+	};
+	struct list_head local_wait, local_comp;
+	struct sdio_al_channel_handle *ch_handle;
+
+	INIT_LIST_HEAD(&local_wait);
+	INIT_LIST_HEAD(&local_comp);
+
+	spin_lock_bh(&sdio_ctxt->lock_wait_q);
+	list_for_each_entry_safe(rw_req, tmp, &sdio_ctxt->rw_wait_q, list) {
+		if (rw_req->cid == cid) {
+			list_move_tail(&rw_req->list, &local_wait);
+			atomic_dec(&sdio_ctxt->wait_list_count);
+		}
+	}
+	spin_unlock_bh(&sdio_ctxt->lock_wait_q);
+
+	spin_lock_bh(&sdio_ctxt->lock_comp_q);
+	list_for_each_entry_safe(rw_comp, ctmp, &sdio_ctxt->rw_comp_q, list) {
+		if (rw_comp->rw_req->cid == cid)
+			list_move_tail(&rw_comp->list, &local_comp);
+	}
+	spin_unlock_bh(&sdio_ctxt->lock_comp_q);
+
+	ch_handle = &sdio_ctxt->ch[cid]->ch_handle;
+
+	list_for_each_entry_safe(rw_req, tmp, &local_wait, list) {
+		list_del(&rw_req->list);
+		if (rw_req->dir == SDIO_AL_RX &&
+				sdio_ctxt->ch[cid]->ch_data.dl_xfer_cb) {
+			fail_result.buf_addr = rw_req->buf;
+			sdio_ctxt->ch[cid]->ch_data.dl_xfer_cb(
+					ch_handle, &fail_result, rw_req->ctxt);
+		} else if (rw_req->dir == SDIO_AL_TX &&
+				sdio_ctxt->ch[cid]->ch_data.ul_xfer_cb) {
+			fail_result.buf_addr = rw_req->buf;
+			sdio_ctxt->ch[cid]->ch_data.ul_xfer_cb(
+					ch_handle, &fail_result, rw_req->ctxt);
+		}
+		qcn_sdio_record_rw_history(rw_req, &fail_result);
+		qcn_sdio_free_rw_req(rw_req);
+	}
+
+	list_for_each_entry_safe(rw_comp, ctmp, &local_comp, list) {
+		list_del(&rw_comp->list);
+		rw_req = rw_comp->rw_req;
+		if (rw_req->dir == SDIO_AL_RX &&
+				sdio_ctxt->ch[cid]->ch_data.dl_xfer_cb) {
+			fail_result.buf_addr = rw_req->buf;
+			sdio_ctxt->ch[cid]->ch_data.dl_xfer_cb(
+					ch_handle, &fail_result, rw_req->ctxt);
+		} else if (rw_req->dir == SDIO_AL_TX &&
+				sdio_ctxt->ch[cid]->ch_data.ul_xfer_cb) {
+			fail_result.buf_addr = rw_req->buf;
+			sdio_ctxt->ch[cid]->ch_data.ul_xfer_cb(
+					ch_handle, &fail_result, rw_req->ctxt);
+		}
+		qcn_sdio_record_rw_history(rw_req, &fail_result);
+		qcn_sdio_free_rw_req(rw_req);
+		atomic_dec(&sdio_ctxt->wait_list_count);
+		kfree(rw_comp);
+	}
+}
+
+static bool qcn_sdio_is_wlan_ch(u32 cid)
+{
+	struct qcn_sdio_ch_info *ch = sdio_ctxt->ch[cid];
+
+	return ch && !strncmp(ch->ch_data.name, "SDIO_AL_WLAN_", 13);
+}
+
 void sdio_al_deregister_channel(struct sdio_al_channel_handle *ch_handle)
 {
-	int ret = 0;
 	struct qcn_sdio_ch_info *ch_info = NULL;
+	bool is_wlan, any_wlan_left;
+	int ret, c;
+	u32 cid;
 
 	if (!ch_handle) {
 		qcn_pr_err("Error: Invalid Param\n");
 		return;
 	}
 
-	do {
-		ret = atomic_cmpxchg(
-			&sdio_ctxt->ch_status[ch_handle->channel_id], 0, 1);
-		if (ret) {
-			if (ret == -1)
-				return;
+	cid = ch_handle->channel_id;
+	is_wlan = qcn_sdio_is_wlan_ch(cid);
 
-			usleep_range(1000, 1500);
+	qcn_pr_info("Debug: Client channel de-reg\n");
+	if (is_wlan && atomic_cmpxchg(&sdio_ctxt->wlan_ch_draining, 0, 1) == 0) {
+		/* Phase A: block new enqueues on all WLAN channels, then stop
+		 * transfer threads once for the entire WLAN subsystem.
+		 * rw_thread stops first so in-progress transfers complete and
+		 * results land in rw_comp_q; rw_comp_thread stops second so it
+		 * drains rw_comp_q firing real ul/dl_xfer_cb callbacks before
+		 * exiting.  Items still in rw_wait_q are flushed in Phase C.
+		 */
+		for (c = 0; c < QCN_SDIO_CH_MAX; c++) {
+			if (qcn_sdio_is_wlan_ch(c))
+				atomic_set(&sdio_ctxt->ch_draining[c], 1);
 		}
-	} while (ret);
+		qcn_sdio_stop_rw_thread();
+		qcn_sdio_stop_rw_comp_thread();
 
-	ch_info = sdio_ctxt->ch[ch_handle->channel_id];
+		/* Phase B: CAS ch_status 0→-1 for every WLAN channel so the
+		 * IRQ path can no longer acquire a reference.  Spin only if
+		 * qcn_read_crq_info holds a transient ref (ch_status > 0).
+		 */
+		for (c = 0; c < QCN_SDIO_CH_MAX; c++) {
+			if (!qcn_sdio_is_wlan_ch(c))
+				continue;
+			do {
+				ret = atomic_cmpxchg(&sdio_ctxt->ch_status[c],
+						     0, -1);
+				if (ret == -1)
+					break;
+				if (ret > 0)
+					usleep_range(1000, 1500);
+			} while (ret);
+		}
+
+		/* Phase C: flush residual rw_reqs for all WLAN channels with
+		 * failure callbacks so CLD can free its nbufs and contexts.
+		 */
+		for (c = 0; c < QCN_SDIO_CH_MAX; c++) {
+			if (qcn_sdio_is_wlan_ch(c))
+				qcn_sdio_flush_ch_rw_reqs(c);
+		}
+
+		/* Restart threads so TTY stays functional and the next WLAN ON
+		 * cycle can do firmware download over TTY without delay.
+		 */
+		if (qcn_sdio_start_rw_thread())
+			qcn_pr_err("failed to restart rw_thread after WLAN deregister\n");
+		if (qcn_sdio_start_rw_comp_thread())
+			qcn_pr_err("failed to restart rw_comp_thread after WLAN deregister\n");
+	}
+
+	/* Phase D: unlink and free this channel (runs for every deregister) */
+	ch_info = sdio_ctxt->ch[cid];
 	if (ch_info) {
 		list_del(&ch_info->ch_list);
-		sdio_ctxt->ch[ch_handle->channel_id] = NULL;
-		atomic_set(&sdio_ctxt->ch_status[ch_handle->channel_id], -1);
+		sdio_ctxt->ch[cid] = NULL;
 		kfree(ch_info);
+	}
+
+	/* Once the last WLAN channel is freed, clear wlan_ch_draining so the
+	 * next WLAN ON cycle gets the full thread-stop sequence again.
+	 */
+	if (is_wlan) {
+		any_wlan_left = false;
+		for (c = 0; c < QCN_SDIO_CH_MAX; c++) {
+			if (qcn_sdio_is_wlan_ch(c)) {
+				any_wlan_left = true;
+				break;
+			}
+		}
+		if (!any_wlan_left)
+			atomic_set(&sdio_ctxt->wlan_ch_draining, 0);
 	}
 }
 EXPORT_SYMBOL(sdio_al_deregister_channel);
@@ -1906,8 +2102,9 @@ int sdio_al_queue_transfer_async(struct sdio_al_channel_handle *handle,
 
 	cid = handle->channel_id;
 
-	if (!(cid < QCN_SDIO_CH_MAX) &&
-				(atomic_read(&sdio_ctxt->ch_status[cid]) < 0))
+	if (!(cid < QCN_SDIO_CH_MAX) ||
+			atomic_read(&sdio_ctxt->ch_status[cid]) < 0 ||
+			atomic_read(&sdio_ctxt->ch_draining[cid]))
 		return -EINVAL;
 
 	if (dir == SDIO_AL_TX && atomic_read(&sdio_ctxt->free_list_count) <= 8)
