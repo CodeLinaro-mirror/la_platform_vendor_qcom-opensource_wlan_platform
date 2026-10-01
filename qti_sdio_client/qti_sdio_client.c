@@ -702,8 +702,25 @@ EXPORT_SYMBOL(qti_client_write);
 
 static int qsb_dev_open(struct inode *inode, struct file *file)
 {
-	if (atomic_read(&inode->i_count) != 1)
+	qlog(qsbdev[QCN_SDIO_CLI_ID_TTY],
+	     "open called status=%d i_count=%d\n",
+	     atomic_read(&status), atomic_read(&inode->i_count));
+
+	if (!atomic_read(&status)) {
+		to_console = 1;
+		qlog(qsbdev[QCN_SDIO_CLI_ID_TTY],
+		     "device not ready (probe incomplete or removed)\n");
+		to_console = 0;
+		return -ENODEV;
+	}
+
+	if (atomic_read(&inode->i_count) != 1) {
+		to_console = 1;
+		qlog(qsbdev[QCN_SDIO_CLI_ID_TTY],
+		     "device busy i_count=%d\n", atomic_read(&inode->i_count));
+		to_console = 0;
 		return -EBUSY;
+	}
 
 	return qti_client_open(QCN_SDIO_CLI_ID_TTY, NULL);
 }
@@ -989,9 +1006,12 @@ static int qti_bridge_probe(struct platform_device *pdev)
 
 	ret = sdio_al_is_ready();
 	if (ret) {
+		pr_info_once("%s: sdio_al not ready, deferring probe\n", __func__);
 		ret = -EPROBE_DEFER;
 		goto out;
 	}
+
+	pr_info("%s: probe start\n", __func__);
 
 	ret = of_property_read_u32(pdev->dev.of_node, "qcom,client-id", &id);
 	if (ret) {
@@ -1058,10 +1078,21 @@ static int qti_bridge_probe(struct platform_device *pdev)
 
 	if (!kworker_refs_count) {
 		qsb_wq = alloc_ordered_workqueue("qcn_worker", 0);
+		if (!qsb_wq) {
+			to_console = 1;
+			qlog(qsbdev[id],
+			     "alloc_ordered_workqueue failed for client %d\n", id);
+			to_console = 0;
+			ret = -ENOMEM;
+			goto client_reg_error;
+		}
+		qlog(qsbdev[id], "workqueue allocated qsb_wq=%p\n", qsb_wq);
 		init_completion(&read_complete);
 		qcn_sdio_client_probe_complete(client_handle->id);
 	}
 	++kworker_refs_count;
+	qlog(qsbdev[id], "client %d registered kworker_refs_count=%d\n",
+	     id, kworker_refs_count);
 
 	qsb = qsbdev[client_handle->id];
 	if (client_handle->id == QCN_SDIO_CLI_ID_TTY) {
@@ -1084,6 +1115,7 @@ static int qti_bridge_probe(struct platform_device *pdev)
 			ret = major_no;
 			goto out;
 		}
+		qlog(qsb, "register_chrdev major=%d\n", major_no);
 
 		tty_dev->qsb_class = class_create("qsahara");
 		if (IS_ERR(tty_dev->qsb_class)) {
@@ -1094,6 +1126,7 @@ static int qti_bridge_probe(struct platform_device *pdev)
 			ret = PTR_ERR(tty_dev->qsb_class);
 			goto reg_err;
 		}
+		qlog(qsb, "class created\n");
 
 		tty_dev->qsb_device = device_create(tty_dev->qsb_class, NULL,
 					MKDEV(major_no, 0), NULL, "qcn_sdio");
@@ -1106,24 +1139,39 @@ static int qti_bridge_probe(struct platform_device *pdev)
 
 			goto dev_err;
 		}
+		qlog(qsb, "/dev/qcn_sdio created major=%d minor=0\n", major_no);
 		qsb->priv_dev_info = tty_dev;
 	}
 	atomic_set(&status, 1);
+	to_console = 1;
+	qlog(qsb, "probe complete client=%d status=1 qsb_wq=%pK qsb_device=%pK\n",
+	     id, qsb_wq, tty_dev ? tty_dev->qsb_device : NULL);
+	to_console = 0;
 
 	return 0;
 
 client_reg_error:
+	pr_err("%s: sdio_al_register_client failed, deregistering client %d\n",
+	       __func__, id);
 	sdio_al_deregister_client(client_handle);
 client_error:
 	kfree(client_data);
 bridge_alloc_error:
 	kfree(qsbdev[id]);
+	qsbdev[id] = NULL;
 dev_err:
+	pr_err("%s: device_create failed for client %d ret=%d\n",
+	       __func__, id, ret);
 	if (tty_dev)
 		class_destroy(tty_dev->qsb_class);
 reg_err:
+	pr_err("%s: unregistering chrdev major=%d for client %d\n",
+	       __func__, major_no, id);
 	unregister_chrdev(major_no, "qsahara");
 out:
+	if (ret && ret != -EPROBE_DEFER)
+		pr_err("%s: probe failed client=%d ret=%d status=%d qsb_wq=%p\n",
+		       __func__, id, ret, atomic_read(&status), qsb_wq);
 	return ret;
 }
 
@@ -1142,6 +1190,12 @@ static void qti_bridge_remove(struct platform_device *pdev)
 		goto out;
 	}
 
+	to_console = 1;
+	qlog(qsbdev[id],
+	     "remove start client=%d status=%d qsb_wq=%p kworker_refs=%d\n",
+	     id, atomic_read(&status), qsb_wq, kworker_refs_count);
+	to_console = 0;
+
 	qsb = qsbdev[id];
 
 	tty_dev = (struct tty_device *)qsb->priv_dev_info;
@@ -1149,23 +1203,38 @@ static void qti_bridge_remove(struct platform_device *pdev)
 	    tty_dev->qsb_device) {
 		minor_no = MINOR(tty_dev->qsb_device->devt);
 		major_no = MAJOR(tty_dev->qsb_device->devt);
+		qlog(qsb, "destroying /dev/qcn_sdio major=%d minor=%d\n",
+		     major_no, minor_no);
 		device_destroy(tty_dev->qsb_class, MKDEV(major_no, minor_no));
+		qlog(qsb, "device_destroy done\n");
 		class_destroy(tty_dev->qsb_class);
+		qlog(qsb, "class_destroy done\n");
 		unregister_chrdev(major_no, "qsahara");
+		qlog(qsb, "unregister_chrdev done major=%d\n", major_no);
 		tty_dev->qsb_class = NULL;
 		tty_dev->qsb_device = NULL;
 		major_no = 0;
+	} else {
+		qlog(qsb, "TTY device already destroyed or not TTY client\n");
 	}
 
 	--kworker_refs_count;
+	qlog(qsb, "kworker_refs_count after decrement=%d\n", kworker_refs_count);
 	if (!kworker_refs_count) {
+		qlog(qsb, "flushing and destroying workqueue qsb_wq=%p\n", qsb_wq);
 		flush_workqueue(qsb_wq);
 		destroy_workqueue(qsb_wq);
+		qlog(qsb, "workqueue destroyed (qsb_wq ptr still=%p, NOT cleared)\n",
+		     qsb_wq);
 	}
 
 	sdio_al_deregister_client(qsb->client_handle);
+	qlog(qsb, "sdio_al_deregister done, setting status=0\n");
 	atomic_set(&status, 0);
 	kfree(qsb);
+	qsbdev[id] = NULL;
+	pr_info("%s: remove complete client=%d qsbdev[%d]=NULL\n",
+		__func__, id, id);
 
 out:
 	return;
