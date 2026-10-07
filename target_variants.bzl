@@ -9,6 +9,7 @@ targets = [
     "glymur",
     "hamoa",
     "hamoa_la",
+    "honu",
     "lahaina",
     "malabar",
     "monaco",
@@ -23,6 +24,7 @@ targets = [
 
 target_16k = [
     "art16k",
+    "honu16k",
 ]
 
 la_variants = [
