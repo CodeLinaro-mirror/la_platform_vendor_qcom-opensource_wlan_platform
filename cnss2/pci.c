@@ -1425,6 +1425,9 @@ static int cnss_pci_select_window(struct cnss_pci_data *pci_priv, u32 offset)
 	} else if (plat_priv->device_id == FIG_DEVICE_ID) {
 		writel_relaxed(window_enable, pci_priv->bar +
 			       FIG_PCIE_REMAP_BAR_CTRL_OFFSET);
+	} else if (plat_priv->device_id == PLUM_DEVICE_ID) {
+		writel_relaxed(window_enable, pci_priv->bar +
+			       PLUM_PCIE_REMAP_BAR_CTRL_OFFSET);
 	} else {
 		writel_relaxed(window_enable, pci_priv->bar +
 			       QCA6390_PCIE_REMAP_BAR_CTRL_OFFSET);
@@ -1446,6 +1449,9 @@ static int cnss_pci_select_window(struct cnss_pci_data *pci_priv, u32 offset)
 	} else if (plat_priv->device_id == FIG_DEVICE_ID) {
 		val = readl_relaxed(pci_priv->bar +
 			FIG_PCIE_REMAP_BAR_CTRL_OFFSET);
+	} else if (plat_priv->device_id == PLUM_DEVICE_ID) {
+		val = readl_relaxed(pci_priv->bar +
+			PLUM_PCIE_REMAP_BAR_CTRL_OFFSET);
 	} else {
 		val = readl_relaxed(pci_priv->bar +
 			QCA6390_PCIE_REMAP_BAR_CTRL_OFFSET);
@@ -1838,6 +1844,7 @@ static void cnss_pci_soc_scratch_reg_dump(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		break;
 	default:
 		return;
@@ -1867,6 +1874,7 @@ void cnss_pci_soc_reset_cause_reg_dump(struct cnss_pci_data *pci_priv)
 	switch (pci_priv->device_id) {
 	case PEACH_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		break;
 	default:
 		return;
@@ -1897,6 +1905,7 @@ static void cnss_pci_bhi_debug_reg_dump(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case FIG_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		break;
 	default:
 		return;
@@ -2525,6 +2534,14 @@ static void cnss_pci_dump_bl_sram_mem(struct cnss_pci_data *pci_priv)
 		sbl_log_max_size = FIG_DEBUG_SBL_LOG_SRAM_MAX_SIZE;
 		sbl_log_def_end = FIG_SRAM_END;
 		break;
+	case PLUM_DEVICE_ID:
+		if (cnss_pci_fetch_pbl_base_size(pci_priv, &pbl_log_sram_start,
+						 &pbl_log_max_size))
+			return;
+		pbl_bootstrap_status_reg = PLUM_PBL_BOOTSTRAP_STATUS;
+		sbl_log_max_size = PLUM_DEBUG_SBL_LOG_SRAM_MAX_SIZE;
+		sbl_log_def_end = PLUM_SRAM_END;
+		break;
 	default:
 		return;
 	}
@@ -2543,7 +2560,8 @@ static void cnss_pci_dump_bl_sram_mem(struct cnss_pci_data *pci_priv)
 	cnss_pr_dbg("PBL_WLAN_BOOT_CFG: 0x%08x PBL_BOOTSTRAP_STATUS: 0x%08x\n",
 		    pbl_wlan_boot_cfg, pbl_bootstrap_status);
 
-	if (pci_priv->device_id == FIG_DEVICE_ID) {
+	if (pci_priv->device_id == FIG_DEVICE_ID ||
+		pci_priv->device_id == PLUM_DEVICE_ID) {
 		cnss_pci_reg_read(pci_priv, TCSR_SPARE_REG2, &spare_reg2);
 		cnss_pci_reg_read(pci_priv, TCSR_SPARE_REG3, &spare_reg3);
 		cnss_pr_dbg("TCSR_SPARE_REG2: 0x%08x TCSR_SPARE_REG3: 0x%08x\n",
