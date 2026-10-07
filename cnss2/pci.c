@@ -3771,6 +3771,7 @@ static void cnss_pci_stop_time_sync_update(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		break;
 	default:
 		return;
@@ -4600,6 +4601,7 @@ int cnss_pci_dev_shutdown(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		ret = cnss_qca6290_shutdown(pci_priv);
 		break;
 	default:
@@ -4633,6 +4635,7 @@ int cnss_pci_dev_crash_shutdown(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		cnss_qca6290_crash_shutdown(pci_priv);
 		break;
 	default:
@@ -4666,6 +4669,7 @@ int cnss_pci_dev_ramdump(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		ret = cnss_qca6290_ramdump(pci_priv);
 		break;
 	default:
@@ -7689,6 +7693,7 @@ int cnss_pci_recover_link_down(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		break;
 	default:
 		return -EOPNOTSUPP;
@@ -8059,6 +8064,7 @@ static void cnss_pci_send_hang_event(struct cnss_pci_data *pci_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		offset = plat_priv->hang_data_addr_offset;
 		length = plat_priv->hang_event_data_len;
 		break;
