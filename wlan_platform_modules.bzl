@@ -196,45 +196,45 @@ def _define_modules_for_target_variant(target, variant):
                     "//build/qcom_build_extensions:qtisocrepo_false": [],
             })
 
-        feature_grep_map = [
-            {
-                "pattern": "msm_pcie_dsp_link_control",
-                "file": "include/linux/msm_pcie.h",
-                "flag": "CONFIG_PCIE_SWITCH_SUPPORT",
-            },
-        ]
+        if target == "sun":
+            feature_grep_map = [
+                {
+                    "pattern": "msm_pcie_dsp_link_control",
+                    "flag": "CONFIG_PCIE_SWITCH_SUPPORT",
+                },
+            ]
 
-        cmd = 'touch "$@"\n'
-        if target != "sun":
-            grep_path = "soc-repo"
+            grep_cmd = 'touch "$@"\n'
+            for feature_grep in feature_grep_map:
+                grep_cmd += """
+                    if grep -qF "{pattern}" $(SRCS); then
+                        echo "#define {flag} (1)" >> "$@"
+                    fi
+            """.format(
+                pattern = feature_grep["pattern"],
+                flag = feature_grep["flag"],
+            )
+
+            native.genrule(
+                name = "{}_grep_defines".format(tv),
+                outs = ["grep_defines_{}.h".format(tv)],
+                srcs = select({
+                            "//build/qcom_build_extensions:qtisocrepo_true": [],
+                            "//build/qcom_build_extensions:qtisocrepo_false": [
+                            "//msm-kernel:include/linux/msm_pcie.h",
+                            ],
+                        }),
+                cmd = select({
+                            "//build/qcom_build_extensions:qtisocrepo_true": 'touch "$@"',
+                            "//build/qcom_build_extensions:qtisocrepo_false": grep_cmd,
+                         }),
+            )
+
+            copts.append("-include")
+            copts.append("$(location :{}_grep_defines)".format(tv))
+            grep_defines_src = [":{}_grep_defines".format(tv)]
         else:
-            grep_path = "msm-kernel"
-        for feature_grep in feature_grep_map:
-            cmd += """
-                if grep -qF "{pattern}" $(location //{grep_path}:{file}); then
-                    echo "#define {flag} (1)" >> "$@"
-                fi
-        """.format(
-            pattern = feature_grep["pattern"],
-            grep_path = grep_path,
-            file = feature_grep["file"],
-            flag = feature_grep["flag"],
-        )
-
-        grepSrcFiles = []
-        for e in feature_grep_map:
-            grepSrcFiles.append("//{}:{}".format(grep_path, e["file"]))
-
-        depsetSrc = depset(grepSrcFiles)
-        native.genrule(
-            name = "{}_grep_defines".format(tv),
-            outs = ["grep_defines_{}.h".format(tv)],
-            srcs = depsetSrc.to_list(),
-            cmd = cmd,
-        )
-
-        copts.append("-include")
-        copts.append("$(location :{}_grep_defines)".format(tv))
+            grep_defines_src = []
 
         ddk_module(
             name = "{}_cnss2".format(tv),
@@ -248,7 +248,7 @@ def _define_modules_for_target_variant(target, variant):
                 "cnss2/genl.c",
                 "cnss2/*.h",
                 "cnss_utils/*.h",
-            ]) + [":{}_grep_defines".format(tv)],
+            ]) + grep_defines_src,
             includes = ["cnss", "cnss_utils"],
             kconfig = "cnss2/Kconfig",
             defconfig = defconfig,
