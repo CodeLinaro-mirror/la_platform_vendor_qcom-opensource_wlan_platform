@@ -87,22 +87,26 @@
 #define SDIO_META_DATA_BMSK		(0x00003FFF)
 #endif
 
-static bool to_console;
-module_param(to_console, bool, S_IRUGO | S_IWUSR | S_IWGRP);
-
-static bool ipc_log = true;
-module_param(ipc_log, bool, S_IRUGO | S_IWUSR | S_IWGRP);
-
-
 static DEFINE_MUTEX(work_lock);
 
-#define	qlog(qsb, _msg, ...) do {					     \
-	if (!qsb ? 1 : to_console)					     \
-		pr_err("[%s] " _msg, __func__, ##__VA_ARGS__);		     \
-	if (qsb && ipc_log)						     \
-		ipc_log_string(qsb->ipc_log_ctxt, "[%s] " _msg, __func__,    \
-							##__VA_ARGS__);	     \
-} while (0)
+enum qti_log_level {
+	QTI_EMERG_LOG = 0,
+	QTI_ALERT_LOG,
+	QTI_CRIT_LOG,
+	QTI_ERR_LOG,
+	QTI_WARNING_LOG,
+	QTI_NOTICE_LOG,
+	QTI_INFO_LOG,
+	QTI_DEBUG_LOG,
+	QTI_MAX_LOG,
+};
+
+#if IS_ENABLED(CONFIG_IPC_LOGGING)
+static int qti_kernel_log_level = QTI_WARNING_LOG;
+static int qti_ipc_log_level = QTI_DEBUG_LOG;
+#else
+static int qti_kernel_log_level = QTI_INFO_LOG;
+#endif
 
 enum qcn_sdio_cli_id {
 	QCN_SDIO_CLI_ID_INVALID = 0,
@@ -169,6 +173,74 @@ struct tty_device {
 
 static struct qti_sdio_bridge *qsbdev[MAX_CLIENTS];
 
+static void qti_sdio_debug_ipc_log_print(struct qti_sdio_bridge *qsb,
+					 const char *fn,
+					 enum qti_log_level kern_level,
+					 enum qti_log_level ipc_level,
+					 const char *fmt, ...)
+{
+	struct va_format vaf;
+	va_list va_args;
+
+	va_start(va_args, fmt);
+	vaf.fmt = fmt;
+	vaf.va = &va_args;
+
+	if (kern_level <= qti_kernel_log_level) {
+		switch (kern_level) {
+		case QTI_EMERG_LOG:
+			pr_emerg("[%s] %pV", fn, &vaf);
+			break;
+		case QTI_ALERT_LOG:
+			pr_alert("[%s] %pV", fn, &vaf);
+			break;
+		case QTI_CRIT_LOG:
+			pr_crit("[%s] %pV", fn, &vaf);
+			break;
+		case QTI_ERR_LOG:
+			pr_err("[%s] %pV", fn, &vaf);
+			break;
+		case QTI_WARNING_LOG:
+			pr_warn("[%s] %pV", fn, &vaf);
+			break;
+		case QTI_NOTICE_LOG:
+			pr_notice("[%s] %pV", fn, &vaf);
+			break;
+		case QTI_INFO_LOG:
+			pr_info("[%s] %pV", fn, &vaf);
+			break;
+		case QTI_DEBUG_LOG:
+			pr_debug("[%s] %pV", fn, &vaf);
+			break;
+		default:
+			pr_debug("[%s] %pV", fn, &vaf);
+			break;
+		}
+	}
+
+#if IS_ENABLED(CONFIG_IPC_LOGGING)
+	if (qsb && qsb->ipc_log_ctxt && ipc_level <= qti_ipc_log_level)
+		ipc_log_string(qsb->ipc_log_ctxt, "[%s] %pV", fn, &vaf);
+#endif
+
+	va_end(va_args);
+}
+
+#define qlog_emerg(_qsb, _msg, ...) \
+	qti_sdio_debug_ipc_log_print(_qsb, __func__, QTI_EMERG_LOG, QTI_EMERG_LOG, _msg, ##__VA_ARGS__)
+
+#define qlog_err(_qsb, _msg, ...) \
+	qti_sdio_debug_ipc_log_print(_qsb, __func__, QTI_ERR_LOG, QTI_ERR_LOG, _msg, ##__VA_ARGS__)
+
+#define qlog_warn(_qsb, _msg, ...) \
+	qti_sdio_debug_ipc_log_print(_qsb, __func__, QTI_WARNING_LOG, QTI_WARNING_LOG, _msg, ##__VA_ARGS__)
+
+#define qlog_info(_qsb, _msg, ...) \
+	qti_sdio_debug_ipc_log_print(_qsb, __func__, QTI_INFO_LOG, QTI_INFO_LOG, _msg, ##__VA_ARGS__)
+
+#define qlog_dbg(_qsb, _msg, ...) \
+	qti_sdio_debug_ipc_log_print(_qsb, __func__, QTI_DEBUG_LOG, QTI_DEBUG_LOG, _msg, ##__VA_ARGS__)
+
 static int kworker_refs_count;
 struct task_struct *task;
 static struct completion read_complete;
@@ -190,7 +262,7 @@ static void data_avail_worker(struct work_struct *work)
 	/* Publish availability only after rx buffer is fully visible */
 	smp_store_release(&qsb->data_avail, data_node->data_avail);
 
-	qlog(qsb, "%s Queuing to read %d %p\n", qsb->name,
+	qlog_info(qsb, "%s Queuing to read %d %p\n", qsb->name,
 				qsb->data_avail, qsb->rx_dma_buf);
 
 	if (qsb->data_avail)
@@ -205,23 +277,24 @@ static void data_avail_worker(struct work_struct *work)
 static void qti_client_queue_rx(int id, u8 *buf, unsigned int bytes)
 {
 	struct data_avail_node *data_node;
+	struct qti_sdio_bridge *qsb = NULL;
 
 	if ((id < QCN_SDIO_CLI_ID_TTY) || (id > QCN_SDIO_CLI_ID_DIAG)) {
 		pr_err("%s invalid client ID %d\n", __func__, id);
 		return;
 	}
 
+	qsb = qsbdev[id];
+
 	data_node = kzalloc(sizeof(struct data_avail_node), GFP_ATOMIC);
 	if (!data_node) {
-		to_console = 1;
-		qlog(qsbdev[id], "client %d dnode allocation failed\n", id);
-		to_console = 0;
+		qlog_err(qsb, "client %d dnode allocation failed\n", id);
 		return;
 	}
 
 	INIT_WORK(&data_node->work, data_avail_worker);
 
-	qlog(qsbdev[id], "%s Queuing to work %d %p\n", qsbdev[id]->name, bytes,
+	qlog_info(qsb, "%s Queuing to work %d %p\n", qsb->name, bytes,
 									buf);
 	data_node->data_avail = bytes;
 	data_node->id = id;
@@ -287,9 +360,7 @@ static void qti_client_data_avail_cb(struct sdio_al_channel_handle *ch_handle,
 	qsb->data_avail_count++;
 	rx_dma_buf = wcnss_prealloc_get(RX_BUF_SIZE);
 	if (!rx_dma_buf) {
-		to_console = 1;
-		qlog(qsb, "Unable to allocate rx_dma_buf\n");
-		to_console = 0;
+		qlog_err(qsb, "Unable to allocate rx_dma_buf\n");
 		return;
 	}
 
@@ -310,30 +381,26 @@ static void qti_client_data_avail_cb(struct sdio_al_channel_handle *ch_handle,
 						padded_len, 0,
 						(void *)(uintptr_t)bytes);
 		if (ret) {
-			to_console = 1;
-			qlog(qsb, "%s: data queueing failed %d\n", qsb->name,
+			qlog_err(qsb, "%s: data queueing failed %d\n", qsb->name,
 									ret);
-			to_console = 0;
 			return;
 		}
 	} else {
 		ret = sdio_al_queue_transfer(qsb->channel_handle,
 				SDIO_AL_RX, rx_dma_buf, padded_len, 0);
 		if (ret == 1) {
-			pr_debug("operating in async mode now\n");
+			qlog_dbg(qsb, "operating in async mode now\n");
 			goto out;
 		}
 		if (ret) {
-			to_console = 1;
-			qlog(qsb, "%s: data transfer failed %d\n", qsb->name,
+			qlog_err(qsb, "%s: data transfer failed %d\n", qsb->name,
 									ret);
-			to_console = 0;
 			return;
 		}
 		qti_client_queue_rx(cl_data->id, rx_dma_buf, bytes);
 	}
 out:
-	qlog(qsb, "%s: data %s success\n", qsb->name,
+	qlog_info(qsb, "%s: data %s success\n", qsb->name,
 					qsb->mode ? "queueing" : "transfer");
 }
 
@@ -357,13 +424,13 @@ static void sdio_dl_meta_data_cb(struct sdio_al_channel_handle *ch_handle,
 
 	switch (event) {
 	case TTY_RX_BYTE_COUNT:
-		qlog(qsb, "client %s data_avail %d\n", qsb->name,
+		qlog_info(qsb, "client %s data_avail %d\n", qsb->name,
 							data & SDIO_META_DATA_BMSK);
 		qti_client_data_avail_cb(ch_handle, (data & SDIO_META_DATA_BMSK));
 		break;
 	case QMI_RX_BYTE_COUNT:
 	case DIAG_RX_BYTE_COUNT:
-		qlog(qsb, "client %s meta_data %x\n", qsb->name, data);
+		qlog_info(qsb, "client %s meta_data %x\n", qsb->name, data);
 		break;
 	case TTY_RX_BYTE_COUNT_TRANS:
 	case QMI_RX_BYTE_COUNT_TRANS:
@@ -373,7 +440,7 @@ static void sdio_dl_meta_data_cb(struct sdio_al_channel_handle *ch_handle,
 	case QMI_RX_BYTE_TRANS_MODE:
 	case DIAG_RX_BYTE_TRANS_MODE:
 		qsb->blk_trans_mode = (data & 0x00000001);
-		qlog(qsb, "client %s mode = %d data %x\n", qsb->name,
+		qlog_info(qsb, "client %s mode = %d data %x\n", qsb->name,
 						qsb->blk_trans_mode, data);
 		break;
 	case TTY_RX_BYTE_TX_READY:
@@ -381,13 +448,11 @@ static void sdio_dl_meta_data_cb(struct sdio_al_channel_handle *ch_handle,
 	case DIAG_RX_BYTE_TX_READY:
 		qsb->tx_ready = 1;
 		wake_up(&qsb->wait_q);
-		qlog(qsb, "client %s tx_ready data = %x\n", qsb->name, data);
+		qlog_info(qsb, "client %s tx_ready data = %x\n", qsb->name, data);
 		qsb->tx_ready_count++;
 		break;
 	default:
-		to_console = 1;
-		qlog(qsb, "client %s INVALID_DATA\n", qsb->name);
-		to_console = 0;
+		qlog_err(qsb, "client %s INVALID_DATA\n", qsb->name);
 	}
 }
 
@@ -397,7 +462,7 @@ int qti_client_open(int id, void *ops)
 
 	qsb = qsbdev[id];
 
-	qlog(qsb, "client %s\n", qsb->name);
+	qlog_info(qsb, "client %s\n", qsb->name);
 
 	qsb->ops = (struct diag_bridge_ops *)ops;
 
@@ -417,7 +482,7 @@ int qti_client_close(int id)
 
 	qsb = qsbdev[id];
 
-	qlog(qsb, "client %s\n", qsb->name);
+	qlog_info(qsb, "client %s\n", qsb->name);
 
 	qsb->ops = NULL;
 
@@ -444,12 +509,10 @@ int qti_client_read(int id, char *buf, size_t count)
 	}
 
 	qsb = qsbdev[id];
-	qlog(qsb, "client %s count %zu\n", qsb->name, count);
+	qlog_info(qsb, "client %s count %zu\n", qsb->name, count);
 
 	if (id == QCN_SDIO_CLI_ID_DIAG && !qsb->ops) {
-		to_console = 1;
-		qlog(qsb, "%s: no diag operations assigned\n", qsb->name);
-		to_console = 0;
+		qlog_err(qsb, "%s: no diag operations assigned\n", qsb->name);
 		ret = -ENODEV;
 		goto out;
 	}
@@ -470,10 +533,8 @@ int qti_client_read(int id, char *buf, size_t count)
 		if (id == QCN_SDIO_CLI_ID_TTY) {
 			ret = copy_to_user(buf, qsb->rx_dma_buf, count);
 			if (ret) {
-				to_console = 1;
-				qlog(qsb, "%s: failed to copy to user buffer\n",
+				qlog_err(qsb, "%s: failed to copy to user buffer\n",
 								qsb->name);
-				to_console = 0;
 				return -EIO;
 			}
 		} else {
@@ -488,10 +549,8 @@ int qti_client_read(int id, char *buf, size_t count)
 			ret = copy_to_user(buf, qsb->rx_dma_buf +
 				(bytes - qsb->data_remain), count);
 			if (ret) {
-				to_console = 1;
-				qlog(qsb, "%s: failed to copy to user buffer\n",
+				qlog_err(qsb, "%s: failed to copy to user buffer\n",
 						qsb->name);
-				to_console = 0;
 				return -EIO;
 			}
 		} else {
@@ -555,25 +614,21 @@ int qti_client_write(int id, char *buf, size_t count)
 		event = DIAG_TX_BUF_SZ_EVENT;
 		break;
 	default:
-		to_console = 1;
-		qlog(qsb, "Invalid client\n");
-		to_console = 0;
+		pr_err("Invalid client\n");
 		return ret;
 	}
 
 	if (count > TX_BUF_SIZE) {
-		qlog(qsb, "%s: write data too large\n", qsb->name);
+		qlog_info(qsb, "%s: write data too large\n", qsb->name);
 		return -EINVAL;
 	}
 
 	qsb->tx_ready = 0;
 
-	qlog(qsb, "client %s count %zu\n", qsb->name, count);
+	qlog_info(qsb, "client %s count %zu\n", qsb->name, count);
 
 	if (id == QCN_SDIO_CLI_ID_DIAG && !qsb->ops) {
-		to_console = 1;
-		qlog(qsb, "%s: no diag operations assigned\n", qsb->name);
-		to_console = 0;
+		qlog_err(qsb, "%s: no diag operations assigned\n", qsb->name);
 		ret = -ENODEV;
 		return ret;
 	}
@@ -581,7 +636,7 @@ int qti_client_write(int id, char *buf, size_t count)
 	if (id == QCN_SDIO_CLI_ID_TTY) {
 		ret = copy_from_user(qsb->tx_dma_buf, buf, count);
 		if (ret) {
-			qlog(qsb, "%s: failed to copy from user buffer\n",
+			qlog_err(qsb, "%s: failed to copy from user buffer\n",
 								qsb->name);
 			return ret;
 		}
@@ -622,38 +677,33 @@ int qti_client_write(int id, char *buf, size_t count)
 			mdata = ((event << 24) | SDIO_QCN_HRQ_PUSH_BLK_MASK);
 			ret = sdio_al_send_host_trans_len(temp_count);
 			if (ret) {
-				pr_emerg("%s: [Debug_sdio_wlan] sdio_al_fill failed\n",__func__);
+				qlog_emerg(qsb, "%s: [Debug_sdio_wlan] sdio_al_fill failed\n",
+						__func__);
 			}
 		}
 
 		ret = sdio_al_meta_transfer(qsb->channel_handle, mdata, 0);
 		if (ret) {
-			to_console = 1;
-			qlog(qsb, "%s: meta data transfer failed %d\n",
+			qlog_err(qsb, "%s: meta data transfer failed %d\n",
 								qsb->name, ret);
-			to_console = 0;
 			return ret;
 		}
 
-		qlog(qsb, "MDATA: %x\n", mdata);
+		qlog_info(qsb, "MDATA: %x\n", mdata);
 		qsb->mdata_count++;
 
 		ret = wait_event_timeout(qsb->wait_q, qsb->tx_ready ||
 					 atomic_read(&qsb->is_client_closing),
 					 msecs_to_jiffies(2000));
 		if (atomic_read(&qsb->is_client_closing)) {
-			to_console = 1;
-			qlog(qsb, "%s: client closed \n", qsb->name);
-			to_console = 0;
+			qlog_err(qsb, "%s: client closed \n", qsb->name);
 			ret = -ENODEV;
 			goto out;
 		}
 
 		if (!ret) {
-			to_console = 1;
-			qlog(qsb, "%s: MDTA: 0x%x TX ready event timed out \n",
+			qlog_err(qsb, "%s: MDTA: 0x%x TX ready event timed out \n",
 			     qsb->name, mdata);
-			to_console = 0;
 			ret = -ETIMEDOUT;
 			goto out;
 		}
@@ -665,10 +715,8 @@ int qti_client_write(int id, char *buf, size_t count)
 							padded_len, 0,
 							(void *)&tx_complete);
 			if (ret) {
-				to_console = 1;
-				qlog(qsb, "%s: data transfer failed %d\n",
+				qlog_err(qsb, "%s: data transfer failed %d\n",
 								qsb->name, ret);
-				to_console = 0;
 				return ret;
 			}
 
@@ -679,10 +727,8 @@ int qti_client_write(int id, char *buf, size_t count)
 			ret = sdio_al_queue_transfer(qsb->channel_handle,
 					SDIO_AL_TX, buffer, padded_len, 0);
 			if (ret) {
-				to_console = 1;
-				qlog(qsb, "%s: data transfer failed %d\n",
+				qlog_err(qsb, "%s: data transfer failed %d\n",
 								qsb->name, ret);
-				to_console = 0;
 				return ret;
 			}
 		}
@@ -702,23 +748,18 @@ EXPORT_SYMBOL(qti_client_write);
 
 static int qsb_dev_open(struct inode *inode, struct file *file)
 {
-	qlog(qsbdev[QCN_SDIO_CLI_ID_TTY],
-	     "open called status=%d i_count=%d\n",
+	struct qti_sdio_bridge *qsb = qsbdev[QCN_SDIO_CLI_ID_TTY];
+
+	qlog_info(qsb, "open called status=%d i_count=%d\n",
 	     atomic_read(&status), atomic_read(&inode->i_count));
 
 	if (!atomic_read(&status)) {
-		to_console = 1;
-		qlog(qsbdev[QCN_SDIO_CLI_ID_TTY],
-		     "device not ready (probe incomplete or removed)\n");
-		to_console = 0;
+		qlog_err(qsb, "device not ready (probe incomplete or removed)\n");
 		return -ENODEV;
 	}
 
 	if (atomic_read(&inode->i_count) != 1) {
-		to_console = 1;
-		qlog(qsbdev[QCN_SDIO_CLI_ID_TTY],
-		     "device busy i_count=%d\n", atomic_read(&inode->i_count));
-		to_console = 0;
+		qlog_err(qsb, "device busy i_count=%d\n", atomic_read(&inode->i_count));
 		return -EBUSY;
 	}
 
@@ -776,6 +817,7 @@ static const struct file_operations qsb_dev_ops = {
 	.poll = qsb_dev_poll,
 };
 
+#if IS_ENABLED(CONFIG_IPC_LOGGING)
 static int qti_client_debug_init(int id)
 {
 	int ret = -EINVAL;
@@ -820,6 +862,16 @@ static void qti_client_debug_deinit(int id)
 		qsb = NULL;
 	}
 }
+#else
+static int qti_client_debug_init(int id)
+{
+	return 0;
+}
+
+static void qti_client_debug_deinit(int id)
+{
+}
+#endif
 
 static int qti_client_probe(struct sdio_al_client_handle *client_handle)
 {
@@ -842,14 +894,12 @@ static int qti_client_probe(struct sdio_al_client_handle *client_handle)
 
 	qsb = qsbdev[client_handle->id];
 
-	qlog(qsb, "probing client %s\n", qsb->name);
+	qlog_info(qsb, "probing client %s\n", qsb->name);
 
 	channel_data = kzalloc(sizeof(struct sdio_al_channel_data), GFP_KERNEL);
 	if (!channel_data) {
-		to_console = 1;
-		qlog(qsb, "client %s failed to allocate channel_data\n",
+		qlog_err(qsb, "client %s failed to allocate channel_data\n",
 								qsb->name);
-		to_console = 0;
 		ret = -ENOMEM;
 		goto err;
 	}
@@ -869,11 +919,8 @@ static int qti_client_probe(struct sdio_al_client_handle *client_handle)
 	channel_handle = sdio_al_register_channel(client_handle, channel_data);
 	if (IS_ERR(channel_handle)) {
 		ret = PTR_ERR(channel_handle);
-		to_console = 1;
-		qlog(qsb,
-		       "client %s failed to register channel_handle ret = %d\n",
+		qlog_err(qsb, "client %s failed to register channel_handle ret = %d\n",
 								qsb->name, ret);
-		to_console = 0;
 		goto channel_data_err;
 	}
 
@@ -881,9 +928,7 @@ static int qti_client_probe(struct sdio_al_client_handle *client_handle)
 
 	qsb->tx_dma_buf = wcnss_prealloc_get(TX_BUF_SIZE);
 	if (!qsb->tx_dma_buf) {
-		to_console = 1;
-		qlog(qsb, "client %s failed to allocate tx_buf\n", qsb->name);
-		to_console = 0;
+		qlog_err(qsb, "client %s failed to allocate tx_buf\n", qsb->name);
 		ret = -ENOMEM;
 		goto channel_handle_err;
 	}
@@ -894,16 +939,14 @@ static int qti_client_probe(struct sdio_al_client_handle *client_handle)
 		ret = sdio_al_meta_transfer(qsb->channel_handle, mdata, 0);
 		if (ret)
 			goto channel_handle_err;
-		qlog(qsb, "TTY_SAHARA_DOORBELL_EVENT sent");
+		qlog_info(qsb, "TTY_SAHARA_DOORBELL_EVENT sent");
 	}
 
 	if (client_handle->id == QCN_SDIO_CLI_ID_QMI) {
 		ipc_pdev = platform_device_alloc("ipc_bridge_sdio",
 							QCN_SDIO_CLI_ID_QMI);
 		if (!ipc_pdev) {
-			to_console = 1;
-			qlog(qsb, "unable to allocate platform device\n");
-			to_console = 0;
+			qlog_err(qsb, "unable to allocate platform device\n");
 			ret = -ENOMEM;
 			goto tx_err;
 		}
@@ -911,17 +954,13 @@ static int qti_client_probe(struct sdio_al_client_handle *client_handle)
 		ret = platform_device_add_data(ipc_pdev, &ipc_bridge_pdata,
 				sizeof(struct ipc_bridge_platform_data));
 		if (ret) {
-			to_console = 1;
-			qlog(qsb, "failed to add pdata\n");
-			to_console = 0;
+			qlog_err(qsb, "failed to add pdata\n");
 			goto put_pdev;
 		}
 
 		ret = platform_device_add(ipc_pdev);
 		if (ret) {
-			to_console = 1;
-			qlog(qsb, "failed to add ipc_pdev\n");
-			to_console = 0;
+			qlog_err(qsb, "failed to add ipc_pdev\n");
 			goto put_pdev;
 		}
 		qsb->priv_dev_info = ipc_pdev;
@@ -931,10 +970,8 @@ static int qti_client_probe(struct sdio_al_client_handle *client_handle)
 		diag_pdev = platform_device_register_data(NULL,
 				"diag_bridge_sdio", 0, &diag_ch, sizeof(int));
 		if (IS_ERR(diag_pdev)) {
-			to_console = 1;
-			qlog(qsb, "%s: unable to allocate platform device\n",
+			qlog_err(qsb, "%s: unable to allocate platform device\n",
 								__func__);
-			to_console = 0;
 			ret = PTR_ERR(diag_pdev);
 			goto put_pdev;
 		}
@@ -942,7 +979,7 @@ static int qti_client_probe(struct sdio_al_client_handle *client_handle)
 	}
 
 	atomic_set(&qsb->is_client_closing, 0);
-	qlog(qsb, "probed client %s\n", qsb->name);
+	qlog_info(qsb, "probed client %s\n", qsb->name);
 	return 0;
 
 put_pdev:
@@ -983,7 +1020,7 @@ static int qti_client_remove(struct sdio_al_client_handle *client_handle)
 	if (client_handle->id == QCN_SDIO_CLI_ID_DIAG)
 		platform_device_unregister(qsb->priv_dev_info);
 
-	qlog(qsb, "removed client %s\n", qsb->name);
+	qlog_info(qsb, "removed client %s\n", qsb->name);
 	wcnss_prealloc_put(qsb->tx_dma_buf);
 	qti_client_debug_deinit(client_handle->id);
 	return 0;
@@ -1074,79 +1111,66 @@ static int qti_bridge_probe(struct platform_device *pdev)
 
 	qti_client_debug_init(client_handle->id);
 
-	qsbdev[client_handle->id]->client_handle = client_handle;
+	qsb = qsbdev[client_handle->id];
+	qsb->client_handle = client_handle;
 
 	if (!kworker_refs_count) {
 		qsb_wq = alloc_ordered_workqueue("qcn_worker", 0);
 		if (!qsb_wq) {
-			to_console = 1;
-			qlog(qsbdev[id],
-			     "alloc_ordered_workqueue failed for client %d\n", id);
-			to_console = 0;
+			qlog_err(qsb, "alloc_ordered_workqueue failed for client %d\n", id);
 			ret = -ENOMEM;
 			goto client_reg_error;
 		}
-		qlog(qsbdev[id], "workqueue allocated qsb_wq=%p\n", qsb_wq);
+		qlog_info(qsb, "workqueue allocated qsb_wq=%p\n", qsb_wq);
 		init_completion(&read_complete);
 		qcn_sdio_client_probe_complete(client_handle->id);
 	}
 	++kworker_refs_count;
-	qlog(qsbdev[id], "client %d registered kworker_refs_count=%d\n",
+	qlog_info(qsb, "client %d registered kworker_refs_count=%d\n",
 	     id, kworker_refs_count);
 
-	qsb = qsbdev[client_handle->id];
 	if (client_handle->id == QCN_SDIO_CLI_ID_TTY) {
 		init_waitqueue_head(&qsb->wait_q);
 		tty_dev = kmalloc(sizeof(struct tty_device), GFP_KERNEL);
 		if (!tty_dev) {
-			to_console = 1;
-			qlog(qsb, "unable to allocate platform device\n");
-			to_console = 0;
+			qlog_err(qsb, "unable to allocate platform device\n");
 			ret = -ENOMEM;
 			goto out;
 		}
 
 		major_no = register_chrdev(UNNAMED_MAJOR, "QCN", &qsb_dev_ops);
 		if (major_no < 0) {
-			to_console = 1;
-			qlog(qsb, "client %s failed to allocate major_no\n",
+			qlog_err(qsb, "client %s failed to allocate major_no\n",
 								qsb->name);
-			to_console = 0;
 			ret = major_no;
 			goto out;
 		}
-		qlog(qsb, "register_chrdev major=%d\n", major_no);
+		qlog_info(qsb, "register_chrdev major=%d\n", major_no);
 
 		tty_dev->qsb_class = class_create("qsahara");
 		if (IS_ERR(tty_dev->qsb_class)) {
-			to_console = 1;
-			qlog(qsb, "client %s failed to create class\n",
+			qlog_err(qsb, "client %s failed to create class\n",
 								qsb->name);
-			to_console = 0;
 			ret = PTR_ERR(tty_dev->qsb_class);
 			goto reg_err;
 		}
-		qlog(qsb, "class created\n");
+		qlog_info(qsb, "class created\n");
 
 		tty_dev->qsb_device = device_create(tty_dev->qsb_class, NULL,
 					MKDEV(major_no, 0), NULL, "qcn_sdio");
 		if (IS_ERR(tty_dev->qsb_device)) {
-			to_console = 1;
-			qlog(qsb, "client %s failed to create device node\n",
+			qlog_err(qsb, "client %s failed to create device node\n",
 								qsb->name);
-			to_console = 0;
 			ret = PTR_ERR(tty_dev->qsb_device);
 
 			goto dev_err;
 		}
-		qlog(qsb, "/dev/qcn_sdio created major=%d minor=0\n", major_no);
+		qlog_info(qsb, "/dev/qcn_sdio created major=%d minor=0\n", major_no);
 		qsb->priv_dev_info = tty_dev;
 	}
 	atomic_set(&status, 1);
-	to_console = 1;
-	qlog(qsb, "probe complete client=%d status=1 qsb_wq=%pK qsb_device=%pK\n",
+	qlog_err(qsb, "probe complete client=%d status=1 qsb_wq=%pK qsb_device=%pK\n",
 	     id, qsb_wq, tty_dev ? tty_dev->qsb_device : NULL);
-	to_console = 0;
 
 	return 0;
 
@@ -1190,46 +1214,43 @@ static void qti_bridge_remove(struct platform_device *pdev)
 		goto out;
 	}
 
-	to_console = 1;
-	qlog(qsbdev[id],
-	     "remove start client=%d status=%d qsb_wq=%p kworker_refs=%d\n",
-	     id, atomic_read(&status), qsb_wq, kworker_refs_count);
-	to_console = 0;
-
 	qsb = qsbdev[id];
+
+	qlog_err(qsb, "remove start client=%d status=%d qsb_wq=%p kworker_refs=%d\n",
+	     id, atomic_read(&status), qsb_wq, kworker_refs_count);
 
 	tty_dev = (struct tty_device *)qsb->priv_dev_info;
 	if (qsb->client_handle->id == QCN_SDIO_CLI_ID_TTY &&
 	    tty_dev->qsb_device) {
 		minor_no = MINOR(tty_dev->qsb_device->devt);
 		major_no = MAJOR(tty_dev->qsb_device->devt);
-		qlog(qsb, "destroying /dev/qcn_sdio major=%d minor=%d\n",
+		qlog_info(qsb, "destroying /dev/qcn_sdio major=%d minor=%d\n",
 		     major_no, minor_no);
 		device_destroy(tty_dev->qsb_class, MKDEV(major_no, minor_no));
-		qlog(qsb, "device_destroy done\n");
+		qlog_info(qsb, "device_destroy done\n");
 		class_destroy(tty_dev->qsb_class);
-		qlog(qsb, "class_destroy done\n");
+		qlog_info(qsb, "class_destroy done\n");
 		unregister_chrdev(major_no, "qsahara");
-		qlog(qsb, "unregister_chrdev done major=%d\n", major_no);
+		qlog_info(qsb, "unregister_chrdev done major=%d\n", major_no);
 		tty_dev->qsb_class = NULL;
 		tty_dev->qsb_device = NULL;
 		major_no = 0;
 	} else {
-		qlog(qsb, "TTY device already destroyed or not TTY client\n");
+		qlog_info(qsb, "TTY device already destroyed or not TTY client\n");
 	}
 
 	--kworker_refs_count;
-	qlog(qsb, "kworker_refs_count after decrement=%d\n", kworker_refs_count);
+	qlog_info(qsb, "kworker_refs_count after decrement=%d\n", kworker_refs_count);
 	if (!kworker_refs_count) {
-		qlog(qsb, "flushing and destroying workqueue qsb_wq=%p\n", qsb_wq);
+		qlog_info(qsb, "flushing and destroying workqueue qsb_wq=%p\n", qsb_wq);
 		flush_workqueue(qsb_wq);
 		destroy_workqueue(qsb_wq);
-		qlog(qsb, "workqueue destroyed (qsb_wq ptr still=%p, NOT cleared)\n",
+		qlog_info(qsb, "workqueue destroyed (qsb_wq ptr still=%p, NOT cleared)\n",
 		     qsb_wq);
 	}
 
 	sdio_al_deregister_client(qsb->client_handle);
-	qlog(qsb, "sdio_al_deregister done, setting status=0\n");
+	qlog_info(qsb, "sdio_al_deregister done, setting status=0\n");
 	atomic_set(&status, 0);
 	kfree(qsb);
 	qsbdev[id] = NULL;
