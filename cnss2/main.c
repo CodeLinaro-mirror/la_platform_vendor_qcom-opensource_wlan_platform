@@ -486,6 +486,22 @@ struct kobject *cnss_get_wifi_kobj(struct device *dev)
 EXPORT_SYMBOL(cnss_get_wifi_kobj);
 
 /**
+ * cnss_get_recovery_enabled - return WLAN recovery enabled state
+ * Return: Value of plat_priv->recovery_enabled, false if plat_priv is NULL
+ */
+bool cnss_get_recovery_enabled(void)
+{
+	struct cnss_plat_data *plat_priv;
+
+	plat_priv = cnss_get_plat_priv(NULL);
+	if (!plat_priv)
+		return false;
+
+	return plat_priv->recovery_enabled;
+}
+EXPORT_SYMBOL(cnss_get_recovery_enabled);
+
+/**
  * cnss_get_mem_segment_info - Get memory info of different type
  * @type: memory type
  * @segment: array to save the segment info
