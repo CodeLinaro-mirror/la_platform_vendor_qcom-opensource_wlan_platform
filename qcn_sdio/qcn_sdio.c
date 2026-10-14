@@ -2148,6 +2148,132 @@ int qcn_sdio_card_state(bool enable)
 }
 EXPORT_SYMBOL(qcn_sdio_card_state);
 
+void qcn_sdio_dump_debug_info(void)
+{
+	u8 irq_status, irq_en, cccr_ienx, cccr_intx, cccr_int_ext;
+	u32 crq_pull;
+	int ret = 0;
+	u8 orig_num;
+	int cid;
+
+	if (!sdio_ctxt || !sdio_ctxt->func) {
+		qcn_pr_err("dump_debug_info: sdio_ctxt not ready\n");
+		return;
+	}
+
+	if (atomic_read(&rtpm_suspend) || atomic_read(&target_suspended)) {
+		qcn_pr_err("dump_debug_info: bus suspended (rtpm=%d target=%d), skipping register reads\n",
+			   atomic_read(&rtpm_suspend),
+			   atomic_read(&target_suspended));
+		goto dump_channels;
+	}
+
+	sdio_claim_host(sdio_ctxt->func);
+
+	irq_en = sdio_readb(sdio_ctxt->func, SDIO_QCN_IRQ_EN, &ret);
+	if (ret) {
+		qcn_pr_err("IRQ_EN read failed: %d\n", ret);
+	} else {
+		qcn_pr_info("IRQ_EN=0x%02x [CRQ:%d LOCAL:%d SYS_ERR:%d UNDERFLOW:%d OVERFLOW:%d CH_MISMATCH:%d]\n",
+			   irq_en,
+			   !!(irq_en & SDIO_QCN_IRQ_EN_CRQ_READY_MASK),
+			   !!(irq_en & SDIO_QCN_IRQ_EN_LOCAL_MASK),
+			   !!(irq_en & SDIO_QCN_IRQ_EN_SYS_ERR_MASK),
+			   !!(irq_en & SDIO_QCN_IRQ_EN_UNDERFLOW_MASK),
+			   !!(irq_en & SDIO_QCN_IRQ_EN_OVERFLOW_MASK),
+			   !!(irq_en & SDIO_QCN_IRQ_EN_CH_MISMATCH_MASK));
+	}
+
+	irq_status = sdio_readb(sdio_ctxt->func, SDIO_QCN_IRQ_STATUS, &ret);
+	if (ret) {
+		qcn_pr_err("IRQ_STATUS read failed: %d\n", ret);
+	} else {
+		qcn_pr_info("IRQ_STATUS=0x%02x [CRQ:%d LOCAL:%d DAM_WACCESS:%d DAM_MISMATCH:%d SYS_ERR:%d UNDERFLOW:%d OVERFLOW:%d CH_MISMATCH:%d]\n",
+			   irq_status,
+			   !!(irq_status & SDIO_QCN_IRQ_CRQ_READY_MASK),
+			   !!(irq_status & SDIO_QCN_IRQ_LOCAL_MASK),
+			   !!(irq_status & SDIO_QCN_IRQ_DAM_WACCESS_MASK),
+			   !!(irq_status & SDIO_QCN_IRQ_DAM_MISMATCH_MASK),
+			   !!(irq_status & SDIO_QCN_IRQ_SYS_ERR_MASK),
+			   !!(irq_status & SDIO_QCN_IRQ_UNDERFLOW_MASK),
+			   !!(irq_status & SDIO_QCN_IRQ_OVERFLOW_MASK),
+			   !!(irq_status & SDIO_QCN_IRQ_CH_MISMATCH_MASK));
+	}
+
+	crq_pull = sdio_readl(sdio_ctxt->func, SDIO_QCN_CRQ_PULL, &ret);
+	if (ret) {
+		qcn_pr_err("CRQ_PULL read failed: %d\n", ret);
+	} else {
+		u8 pull_cid = (u8)(crq_pull & SDIO_QCN_CRQ_PULL_CH_NUM_MASK);
+		u32 pull_len = (crq_pull & SDIO_QCN_CRQ_PULL_BLK_CNT_MASK) >>
+				SDIO_QCN_CRQ_PULL_BLK_CNT_SHIFT;
+
+		if (crq_pull & SDIO_QCN_CRQ_PULL_BLK_MASK)
+			pull_len *= sdio_ctxt->func->cur_blksize;
+		qcn_pr_info("CRQ_PULL=0x%08x trans=%d cid=%u len=%u\n",
+			   crq_pull,
+			   !!(crq_pull & SDIO_QCN_CRQ_PULL_TRANS_MASK),
+			   pull_cid, pull_len);
+	}
+
+	/* CCCR registers require func->num = 0 */
+	orig_num = sdio_ctxt->func->num;
+	sdio_ctxt->func->num = 0;
+
+	cccr_ienx = sdio_readb(sdio_ctxt->func, SDIO_CCCR_IENx, &ret);
+	if (ret) {
+		qcn_pr_err("CCCR_IENx read failed: %d\n", ret);
+	} else {
+		qcn_pr_info("CCCR_IENx=0x%02x [master_en:%d func1_en:%d]\n",
+			   cccr_ienx,
+			   !!(cccr_ienx & BIT(0)),
+			   !!(cccr_ienx & BIT(1)));
+	}
+
+	cccr_intx = sdio_readb(sdio_ctxt->func, SDIO_CCCR_INTx, &ret);
+	if (ret) {
+		qcn_pr_err("CCCR_INTx read failed: %d\n", ret);
+	} else {
+		qcn_pr_info("CCCR_INTx=0x%02x [func1_pending:%d]\n",
+			   cccr_intx, !!(cccr_intx & BIT(1)));
+	}
+
+	cccr_int_ext = sdio_readb(sdio_ctxt->func,
+				  SDIO_CCCR_INTERRUPT_EXTENSION, &ret);
+	if (ret) {
+		qcn_pr_err("CCCR_INT_EXT read failed: %d\n", ret);
+	} else {
+		qcn_pr_info("CCCR_INT_EXT=0x%02x\n", cccr_int_ext);
+	}
+
+	sdio_ctxt->func->num = orig_num;
+
+	sdio_release_host(sdio_ctxt->func);
+
+dump_channels:
+	/* Per-channel IRQ timestamps */
+	qcn_pr_info("=== channel timestamps ===\n");
+	mutex_lock(&lock);
+	for (cid = 0; cid < QCN_SDIO_CH_MAX; cid++) {
+		if (!sdio_ctxt->ch[cid])
+			continue;
+		qcn_pr_info("cid=%d crq_len=%u ts_irq_rx=%llu ts_irq_tx=%llu\n",
+			   cid,
+			   sdio_ctxt->ch[cid]->crq_len,
+			   sdio_ctxt->ch[cid]->ts_irq_rx,
+			   sdio_ctxt->ch[cid]->ts_irq_tx);
+	}
+	mutex_unlock(&lock);
+
+	/* mmc_host IRQ pending state */
+	if (current_host)
+		qcn_pr_info("mmc_host sdio_irq_pending=%d\n",
+			   current_host->sdio_irq_pending);
+	else
+		qcn_pr_err("mmc_host: current_host is NULL\n");
+}
+EXPORT_SYMBOL(qcn_sdio_dump_debug_info);
+
 static ssize_t qcn_card_state(struct device *dev,
 			      struct device_attribute *attr,
 			      const char *buf,

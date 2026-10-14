@@ -516,6 +516,7 @@ int cnss_sdio_force_fw_assert_hdlr(struct cnss_sdio_data *cnss_info)
 		return -EINVAL;
 	}
 
+	qcn_sdio_dump_debug_info();
 	return smc_smc_subsys_induce_bug(SUBSYS_WLAN);
 }
 
