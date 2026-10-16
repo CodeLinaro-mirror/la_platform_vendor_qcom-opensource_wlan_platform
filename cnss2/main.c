@@ -8118,6 +8118,26 @@ static struct thermal_cooling_device_ops cnss_cooling_ops = {
 	.set_cur_state = cnss_tcdev_set_cur_state,
 };
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0))
+static struct thermal_cooling_device *
+cnss_thermal_cooling_device_register(struct device_node *dev_node,
+					     const char *cdev_node_name,
+					     struct cnss_thermal_cdev *cnss_tcdev)
+{
+	return thermal_of_cooling_device_register(dev_node, 0, cdev_node_name,
+						  cnss_tcdev, &cnss_cooling_ops);
+}
+#else
+static struct thermal_cooling_device *
+cnss_thermal_cooling_device_register(struct device_node *dev_node,
+					     const char *cdev_node_name,
+					     struct cnss_thermal_cdev *cnss_tcdev)
+{
+	return thermal_of_cooling_device_register(dev_node, cdev_node_name,
+						  cnss_tcdev, &cnss_cooling_ops);
+}
+#endif
+
 int cnss_thermal_cdev_register(struct device *dev, unsigned long max_state,
 			       int tcdev_id)
 {
@@ -8154,10 +8174,9 @@ int cnss_thermal_cdev_register(struct device *dev, unsigned long max_state,
 	cnss_pr_dbg("tcdev node->name=%s\n", dev_node->name);
 
 	if (of_find_property(dev_node, "#cooling-cells", NULL)) {
-		cnss_tcdev->tcdev = thermal_of_cooling_device_register(dev_node,
-								       cdev_node_name,
-								       cnss_tcdev,
-								       &cnss_cooling_ops);
+		cnss_tcdev->tcdev = cnss_thermal_cooling_device_register(
+				dev_node, cdev_node_name, cnss_tcdev);
+
 		if (IS_ERR_OR_NULL(cnss_tcdev->tcdev)) {
 			ret = PTR_ERR(cnss_tcdev->tcdev);
 			cnss_pr_err("Cooling device register failed: %d, for cdev id %d\n",
