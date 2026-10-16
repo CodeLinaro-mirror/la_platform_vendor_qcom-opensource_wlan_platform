@@ -5573,7 +5573,11 @@ int cnss_do_host_ramdump(struct cnss_plat_data *plat_priv,
 	int ret = 0;
 	enum cnss_host_dump_type j;
 
+#ifndef CONFIG_SEC_SS_CNSS_FEATURE_SYSFS
 	if (!cnss_dump_enabled()) {
+#else
+	if (!plat_priv->dump_mode) {
+#endif
 		cnss_pr_info("Dump collection is not enabled\n");
 		return ret;
 	}
