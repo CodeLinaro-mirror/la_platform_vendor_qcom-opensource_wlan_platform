@@ -8684,6 +8684,19 @@ static int cnss_mhi_bw_scale(struct mhi_controller *mhi_ctrl,
 	return 0;
 }
 
+#ifdef SEC_FACTORY_BUILD
+int cnss_set_pcie_gen(struct cnss_pci_data *pci_priv,
+			     unsigned int gen_speed)
+{
+	struct mhi_link_info link_info;
+
+	link_info.target_link_speed = gen_speed;
+	link_info.target_link_width = pci_priv->def_link_width;
+
+	return cnss_mhi_bw_scale(pci_priv->mhi_ctrl, &link_info);
+}
+#endif
+
 static int cnss_mhi_read_reg(struct mhi_controller *mhi_ctrl,
 			     void __iomem *addr, u32 *out)
 {
