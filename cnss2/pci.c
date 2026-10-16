@@ -9126,6 +9126,8 @@ static irqreturn_t cnss_pci_wake_handler(int irq, void *data)
 		cnss_pci_pm_request_resume(pci_priv);
 	}
 
+	complete(&pci_priv->wake_event_complete);
+
 	return IRQ_HANDLED;
 }
 
