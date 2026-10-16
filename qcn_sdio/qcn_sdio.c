@@ -1229,8 +1229,10 @@ static int qcn_sdio_recv_buff(u32 cid, void *buff, size_t len)
 	ret = sdio_readsb(sdio_ctxt->func, buff,
 			(sdio_ctxt->rx_addr_base + (cid * (u32)4)), len);
 
-	if (ret)
+	if (ret) {
+		qcn_pr_info("SDIO recv failed\n");
 		qcn_send_io_abort();
+	}
 
 	sdio_release_host(sdio_ctxt->func);
 
@@ -2104,15 +2106,21 @@ int sdio_al_queue_transfer_async(struct sdio_al_channel_handle *handle,
 
 	if (!(cid < QCN_SDIO_CH_MAX) ||
 			atomic_read(&sdio_ctxt->ch_status[cid]) < 0 ||
-			atomic_read(&sdio_ctxt->ch_draining[cid]))
+			atomic_read(&sdio_ctxt->ch_draining[cid])) {
+		qcn_pr_info("Channel not proper dir:%u\n", dir);
 		return -EINVAL;
+	}
 
-	if (dir == SDIO_AL_TX && atomic_read(&sdio_ctxt->free_list_count) <= 8)
+	if (dir == SDIO_AL_TX && atomic_read(&sdio_ctxt->free_list_count) <= 8) {
+		qcn_pr_info("AL_TX rejected due to free_list_count\n");
 		return -ENOMEM;
+	}
 
 	rw_req = qcn_sdio_alloc_rw_req();
-	if (!rw_req)
+	if (!rw_req) {
+		qcn_pr_info("Alloc request failed for dir:%u\n", dir);
 		return -ENOMEM;
+	}
 
 	rw_req->cid = cid;
 	rw_req->dir = dir;
