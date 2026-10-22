@@ -390,7 +390,7 @@ static int cnss_wlfw_host_cap_send_sync(struct cnss_plat_data *plat_priv)
 					      &msi_addr_low, &msi_addr_high)) {
 			/* FW requires 4KB alignment (mask lower 12 bits) */
 			msi_addr = ((u64)msi_addr_high << 32 |
-				    (msi_addr_low & 0xFFFF0000));
+				    (msi_addr_low & 0xFFFFF000));
 			msi_size = 0x1000;
 			cnss_add_ddr_range(req->ddr_range,
 					   QMI_WLFW_MAX_HOST_DDR_RANGE_SIZE_V01,
