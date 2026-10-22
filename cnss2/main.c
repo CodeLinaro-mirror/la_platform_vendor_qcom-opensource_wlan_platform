@@ -7591,6 +7591,7 @@ int cnss_register_tsf_captured_handler(struct device *dev,
 		return -EINVAL;
 	}
 
+	cnss_get_wlan_tsf_gpio_info(plat_priv);
 	tsf_info = &plat_priv->tsf_info;
 	ret = cnss_wlan_tsf_init(tsf_info);
 	if (ret) {
