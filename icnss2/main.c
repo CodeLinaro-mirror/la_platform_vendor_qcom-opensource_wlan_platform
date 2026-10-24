@@ -18,6 +18,7 @@
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
+#include <linux/version.h>
 #include <linux/debugfs.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
@@ -4088,6 +4089,26 @@ static struct thermal_cooling_device_ops icnss_cooling_ops = {
 	.set_cur_state = icnss_tcdev_set_cur_state,
 };
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0))
+static struct thermal_cooling_device *
+icnss_thermal_cooling_device_register(
+		struct device_node *dev_node, const char *cdev_node_name,
+		struct icnss_thermal_cdev *icnss_tcdev)
+{
+	return thermal_of_cooling_device_register(dev_node, 0, cdev_node_name,
+						  icnss_tcdev, &icnss_cooling_ops);
+}
+#else
+static struct thermal_cooling_device *
+icnss_thermal_cooling_device_register(
+		struct device_node *dev_node, const char *cdev_node_name,
+		struct icnss_thermal_cdev *icnss_tcdev)
+{
+	return thermal_of_cooling_device_register(dev_node, cdev_node_name,
+						  icnss_tcdev, &icnss_cooling_ops);
+}
+#endif
+
 int icnss_thermal_cdev_register(struct device *dev, unsigned long max_state,
 			   int tcdev_id)
 {
@@ -4125,10 +4146,9 @@ int icnss_thermal_cdev_register(struct device *dev, unsigned long max_state,
 	icnss_pr_dbg("tcdev node->name=%s\n", dev_node->name);
 
 	if (of_find_property(dev_node, "#cooling-cells", NULL)) {
-		icnss_tcdev->tcdev = thermal_of_cooling_device_register(
-						dev_node,
-						cdev_node_name, icnss_tcdev,
-						&icnss_cooling_ops);
+		icnss_tcdev->tcdev = icnss_thermal_cooling_device_register(
+				dev_node, cdev_node_name, icnss_tcdev);
+
 		if (IS_ERR_OR_NULL(icnss_tcdev->tcdev)) {
 			ret = PTR_ERR(icnss_tcdev->tcdev);
 			icnss_pr_err("Cooling device register failed: %d, for cdev id %d\n",
