@@ -136,6 +136,57 @@ struct cnss_print_optimize {
 	int msi_addr_chk;
 };
 
+/**
+ * struct smmuv3_fault_msg - smmu v3 fault message
+ * @smmu_base:	Base address of the SMMU
+ * @event_id:	Fault code, eg: EVENT_F_TRANSLATION
+ * @sid:	Stream identifier
+ * @ssid:	Substream identifier
+ * @ssv:	Substream Valid
+ * @input_addr:	Input address where the fault occurred
+ * @rnw:	Read/Write access(1 for write, 0 for read)
+ * @ind:	Instruction/Data access(1 for instruction, 0 for data)
+ * @pnu:	Privileged/Non-privileged (1 for privileged,
+ * 		0 for non-privileged)
+ * @ipa:	Intermediate Physical Address
+ * @class:	The class of the operation that caused the fault
+ * @is_s2:	Indicates if the fault is for stage 2 translation
+ * 		(1 for S2, 0 for S1)
+ * @ns_ipa:	Non-secure IPA(0 for non-secure by default)
+ * @stag:	Stall Tag
+ * @impldef:	IMPL_DEF
+ * @stall:	Stall
+ */
+struct smmuv3_fault_msg {
+	u64 smmu_base;
+	u32 event_id;
+	u32 sid;
+	u32 ssid;
+	u32 ssv;
+	u64 input_addr;
+	u32 rnw;
+	u32 ind;
+	u32 pnu;
+	u64 ipa;
+	u32 class;
+	u32 is_s2;
+	u32 ns_ipa;
+	u32 stag;
+	u32 impldef;
+	u32 stall;
+};
+
+/**
+ * struct smmuv3_fault_backend_msg - smmu v3 fault backend message
+ * @fault_msg:  smmu v3 fault message
+ * @guest_fault_handling_complete:  write this field with value '1'
+ * 			to show guest fault handling complete.
+ */
+struct smmuv3_fault_backend_msg {
+	struct smmuv3_fault_msg fault_msg;
+	u32 guest_fault_handling_complete;
+};
+
 struct cnss_pci_data {
 	struct pci_dev *pci_dev;
 	struct cnss_plat_data *plat_priv;
@@ -170,6 +221,7 @@ struct cnss_pci_data {
 	dma_addr_t smmu_iova_ipa_start;
 	dma_addr_t smmu_iova_ipa_current;
 	size_t smmu_iova_ipa_len;
+	void __iomem *smmuv3_fault_msg_addr;
 	void __iomem *bar;
 	struct cnss_msi_config *msi_config;
 	u32 msi_ep_base_data;
