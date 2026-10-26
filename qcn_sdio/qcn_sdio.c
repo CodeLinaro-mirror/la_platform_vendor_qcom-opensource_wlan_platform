@@ -600,6 +600,7 @@ static int qcn_sdio_suspend(struct device *dev)
 
 	msleep(QCN_SDIO_RESUME_SUSPEND_WINDOW_MS);
 
+	atomic_set(&target_suspended, 0);
 	reinit_completion(&meson_suspend_allowed);
 
 	ts_tmp = qcn_sdio_get_timestamp();
@@ -772,6 +773,7 @@ static int qcn_sdio_runtime_suspend(struct device *dev)
 		goto done;
 	}
 
+	atomic_set(&target_suspended, 0);
 	reinit_completion(&meson_suspend_allowed);
 
 	ts_tmp = qcn_sdio_get_timestamp();
