@@ -1297,6 +1297,7 @@ static bool cnss_is_aux_support_enabled(struct cnss_plat_data *plat_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		if (!plat_priv->fw_aux_uc_support) {
 			cnss_pr_dbg("FW does not support aux uc capability\n");
 			return false;
@@ -1331,7 +1332,8 @@ static int cnss_fw_mem_ready_hdlr(struct cnss_plat_data *plat_priv)
 			cnss_pr_err("Failed to get board-id from PCIe config space\n");
 	}
 
-	if (plat_priv->device_id == FIG_DEVICE_ID) {
+	if (plat_priv->device_id == FIG_DEVICE_ID ||
+	    plat_priv->device_id == PLUM_DEVICE_ID) {
 
 		if (test_bit(CNSS_SEC_DOWNLOAD, &plat_priv->driver_state)) {
 
@@ -4301,6 +4303,7 @@ static int cnss_cold_boot_cal_start_hdlr(struct cnss_plat_data *plat_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		break;
 	default:
 		cnss_pr_err("Not supported for device ID 0x%lx\n",
@@ -5885,6 +5888,7 @@ int cnss_register_ramdump(struct cnss_plat_data *plat_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		ret = cnss_register_ramdump_v2(plat_priv);
 		break;
 	default:
@@ -5910,6 +5914,7 @@ void cnss_unregister_ramdump(struct cnss_plat_data *plat_priv)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
+	case PLUM_DEVICE_ID:
 		cnss_unregister_ramdump_v2(plat_priv);
 		break;
 	default:
@@ -6640,7 +6645,8 @@ static ssize_t tme_opt_file_download_store(struct device *dev,
 
 	if ((plat_priv->device_id == PEACH_DEVICE_ID ||
 	     plat_priv->device_id == FIG_DEVICE_ID ||
-	     plat_priv->device_id == COLOGNE_DEVICE_ID) &&
+	     plat_priv->device_id == COLOGNE_DEVICE_ID ||
+	     plat_priv->device_id == PLUM_DEVICE_ID) &&
 	    cnss_bus_runtime_pm_get_sync(plat_priv) < 0)
 		goto runtime_pm_put;
 
@@ -6665,7 +6671,8 @@ static ssize_t tme_opt_file_download_store(struct device *dev,
 runtime_pm_put:
 	if (plat_priv->device_id == PEACH_DEVICE_ID ||
 	    plat_priv->device_id == FIG_DEVICE_ID ||
-	    plat_priv->device_id == COLOGNE_DEVICE_ID)
+	    plat_priv->device_id == COLOGNE_DEVICE_ID ||
+	    plat_priv->device_id == PLUM_DEVICE_ID)
 		cnss_bus_runtime_pm_put(plat_priv);
 	return count;
 }
@@ -7361,6 +7368,9 @@ static void cnss_sram_dump_init(struct cnss_plat_data *plat_priv)
 	} else if (plat_priv->device_id == FIG_DEVICE_ID) {
 		plat_priv->sram_dump_start_addr = SRAM_START;
 		plat_priv->sram_dump_size = FIG_SRAM_SIZE;
+	} else if (plat_priv->device_id == PLUM_DEVICE_ID) {
+		plat_priv->sram_dump_start_addr = SRAM_START;
+		plat_priv->sram_dump_size = PLUM_SRAM_SIZE;
 	}
 
 	/* Postpone sram_dump allocation to when it is required.
@@ -7666,7 +7676,8 @@ static int cnss_misc_init(struct cnss_plat_data *plat_priv)
 		cnss_set_feature_list(plat_priv, CNSS_RC_EP_ULTRASHORT_CHANNEL_V01);
 	if (plat_priv->device_id == PEACH_DEVICE_ID ||
 	    plat_priv->device_id == COLOGNE_DEVICE_ID ||
-	    plat_priv->device_id == FIG_DEVICE_ID)
+	    plat_priv->device_id == FIG_DEVICE_ID ||
+	    plat_priv->device_id == PLUM_DEVICE_ID)
 		cnss_set_feature_list(plat_priv, CNSS_AUX_UC_SUPPORT_V01);
 
 	ret = cnss_get_bdf_filename_from_dt(plat_priv);
@@ -7806,6 +7817,7 @@ static const struct platform_device_id cnss_platform_id_table[] = {
 	{ .name = "qcaconv", .driver_data = 0, },
 	{ .name = "direct-link", .driver_data = DIRECT_LINK_DEVICE_ID, },
 	{ .name = "fig", .driver_data = FIG_DEVICE_ID, },
+	{ .name = "plum", .driver_data = PLUM_DEVICE_ID, },
 	{ .name = "vendor-wlan-wonder",
 	  .driver_data = WONDER_VENDOR_DEVICE_ID, },
 	{ },
@@ -7846,8 +7858,11 @@ static const struct of_device_id cnss_of_match_table[] = {
 		.compatible = "qcom,cnss-fig",
 		.data = (void *)&cnss_platform_id_table[10]},
 	{
-		.compatible = "qcom,cnss-vendor-wlan-wonder",
+		.compatible = "qcom,cnss-plum",
 		.data = (void *)&cnss_platform_id_table[11]},
+	{
+		.compatible = "qcom,cnss-vendor-wlan-wonder",
+		.data = (void *)&cnss_platform_id_table[12]},
 	{ },
 };
 MODULE_DEVICE_TABLE(of, cnss_of_match_table);
@@ -8601,7 +8616,8 @@ static int cnss_probe(struct platform_device *plat_dev)
 	/* FMD WAR for Ganges/Fig, disable BT_EN GPIO */
 	if (plat_priv &&
 	    (plat_priv->device_id == PEACH_DEVICE_ID ||
-	     plat_priv->device_id == FIG_DEVICE_ID)) {
+	     plat_priv->device_id == FIG_DEVICE_ID ||
+	     plat_priv->device_id == PLUM_DEVICE_ID)) {
 		int bt_en_gpio = plat_priv->pinctrl_info.bt_en_gpio;
 		if (bt_en_gpio > 0) {
 			cnss_pr_err("Disabling BT_EN");
