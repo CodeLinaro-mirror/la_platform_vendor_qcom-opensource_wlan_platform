@@ -39,15 +39,91 @@ module_param(rx_dump, bool, S_IRUGO | S_IWUSR | S_IWGRP);
 static int dump_len = 32;
 module_param(dump_len, int, S_IRUGO | S_IWUSR | S_IWGRP);
 
-#define qcn_pr_info(_msg, ...) \
-	do { \
-		if (ipc_log_ctxt) \
-			ipc_log_string(ipc_log_ctxt, "[%s] " _msg, __func__, ##__VA_ARGS__); \
-		else \
-			pr_info("[%s] " _msg, __func__, ##__VA_ARGS__); \
-	} while (0)
+#if IS_ENABLED(CONFIG_IPC_LOGGING)
+static int qcn_kernel_log_level = QCN_WARNING_LOG;
+static int qcn_ipc_log_level = QCN_DEBUG_LOG;
+static void *ipc_log_ctxt;
+#else
+static int qcn_kernel_log_level = QCN_INFO_LOG;
+#endif
 
-#define qcn_pr_err(_msg, ...) pr_err("[%s] " _msg, __func__, ##__VA_ARGS__);
+static void qcn_sdio_debug_ipc_log_print(const char *fn,
+					 enum qcn_log_level kern_level,
+					 enum qcn_log_level ipc_level,
+					 const char *fmt, ...)
+{
+	struct va_format vaf;
+	va_list va_args;
+
+	va_start(va_args, fmt);
+	vaf.fmt = fmt;
+	vaf.va = &va_args;
+
+	if (kern_level <= qcn_kernel_log_level) {
+		switch (kern_level) {
+		case QCN_EMERG_LOG:
+			pr_emerg("[%s] %pV", fn, &vaf);
+			break;
+		case QCN_ALERT_LOG:
+			pr_alert("[%s] %pV", fn, &vaf);
+			break;
+		case QCN_CRIT_LOG:
+			pr_crit("[%s] %pV", fn, &vaf);
+			break;
+		case QCN_ERR_LOG:
+			pr_err("[%s] %pV", fn, &vaf);
+			break;
+		case QCN_WARNING_LOG:
+			pr_warn("[%s] %pV", fn, &vaf);
+			break;
+		case QCN_NOTICE_LOG:
+			pr_notice("[%s] %pV", fn, &vaf);
+			break;
+		case QCN_INFO_LOG:
+			pr_info("[%s] %pV", fn, &vaf);
+			break;
+		case QCN_DEBUG_LOG:
+			pr_debug("[%s] %pV", fn, &vaf);
+			break;
+		default:
+			pr_debug("[%s] %pV", fn, &vaf);
+			break;
+		}
+	}
+
+#if IS_ENABLED(CONFIG_IPC_LOGGING)
+	if (ipc_log_ctxt && ipc_level <= qcn_ipc_log_level)
+		ipc_log_string(ipc_log_ctxt, "[%s] %pV", fn, &vaf);
+#endif
+
+	va_end(va_args);
+}
+
+#if IS_ENABLED(CONFIG_IPC_LOGGING)
+static int qcn_sdio_debug_init(void)
+{
+	ipc_log_ctxt = ipc_log_context_create(QCN_IPC_LOG_PAGES, "qcn_sdio", 0);
+	if (!ipc_log_ctxt)
+		return -EINVAL;
+
+	return 0;
+}
+
+static void qcn_sdio_debug_deinit(void)
+{
+	ipc_log_context_destroy(ipc_log_ctxt);
+	ipc_log_ctxt = NULL;
+}
+#else
+static int qcn_sdio_debug_init(void)
+{
+	return 0;
+}
+
+static void qcn_sdio_debug_deinit(void)
+{
+}
+#endif
 
 /* driver_state :
  *	QCN_SDIO_SW_RESET = 0,
@@ -123,7 +199,6 @@ static atomic_t rtpm_suspend;
 static atomic_t oob_irq_enabled;
 static atomic_t fw_suspend_rejected;
 static spinlock_t async_lock;
-static void *ipc_log_ctxt;
 static void qcn_sdio_fw_assert(struct work_struct *work);
 static DECLARE_WORK(qcn_sdio_fw_assert_work, qcn_sdio_fw_assert);
 #ifndef CONFIG_SDIO_QCN
@@ -1708,10 +1783,8 @@ static int qcn_sdio_plat_probe(struct platform_device *pdev)
 
 	init_completion(&client_probe_complete);
 
-	ipc_log_ctxt = ipc_log_context_create(QCN_IPC_LOG_PAGES, "qcn_sdio", 0);
-	if (!ipc_log_ctxt) {
+	if (qcn_sdio_debug_init())
 		qcn_pr_err("failed to initialize ipc logging for qcn_sdio");
-	}
 
 	ret = sdio_register_driver(&qcn_sdio_driver);
 	if (ret) {
@@ -1749,8 +1822,7 @@ static void qcn_sdio_plat_remove(struct platform_device *pdev)
 	mutex_unlock(&lock);
 	mutex_destroy(&lock);
 	sdio_unregister_driver(&qcn_sdio_driver);
-	ipc_log_context_destroy(ipc_log_ctxt);
-	ipc_log_ctxt = NULL;
+	qcn_sdio_debug_deinit();
 	atomic_set(&status, 0);
 
 	return;

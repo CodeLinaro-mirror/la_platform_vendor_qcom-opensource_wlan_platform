@@ -17,6 +17,29 @@
 #include <linux/ktime.h>
 #include <linux/timekeeping.h>
 
+enum qcn_log_level {
+	QCN_EMERG_LOG = 0,
+	QCN_ALERT_LOG,
+	QCN_CRIT_LOG,
+	QCN_ERR_LOG,
+	QCN_WARNING_LOG,
+	QCN_NOTICE_LOG,
+	QCN_INFO_LOG,
+	QCN_DEBUG_LOG,
+	QCN_MAX_LOG,
+};
+
+#define qcn_pr_err(_msg, ...) \
+	qcn_sdio_debug_ipc_log_print(__func__, QCN_ERR_LOG, QCN_ERR_LOG, _msg, ##__VA_ARGS__)
+
+#define qcn_pr_warn(_msg, ...) \
+	qcn_sdio_debug_ipc_log_print(__func__, QCN_WARNING_LOG, QCN_WARNING_LOG, _msg, ##__VA_ARGS__)
+
+#define qcn_pr_info(_msg, ...) \
+	qcn_sdio_debug_ipc_log_print(__func__, QCN_INFO_LOG, QCN_INFO_LOG, _msg, ##__VA_ARGS__)
+
+#define qcn_pr_dbg(_msg, ...) \
+	qcn_sdio_debug_ipc_log_print(__func__, QCN_DEBUG_LOG, QCN_DEBUG_LOG, _msg, ##__VA_ARGS__)
 
 #define MANUFACTURER_CODE		(0x70)
 #define MANUFACTURER_ID_QCN_BASE	(0x400B)
