@@ -2227,6 +2227,34 @@ int cnss_pci_is_device_down(struct device *dev)
 }
 EXPORT_SYMBOL(cnss_pci_is_device_down);
 
+int cnss_pci_check_device_down(struct device *dev)
+{
+	struct pci_dev *pci_dev = to_pci_dev(dev);
+	struct cnss_pci_data *pci_priv = cnss_get_pci_priv(pci_dev);
+	struct cnss_plat_data *plat_priv;
+
+	if (!pci_priv) {
+		cnss_pr_err("pci_priv is NULL\n");
+		return -ENODEV;
+	}
+
+	plat_priv = pci_priv->plat_priv;
+	if (!plat_priv) {
+		cnss_pr_err("plat_priv is NULL\n");
+		return -ENODEV;
+	}
+
+	/* Include MHI EE to catch the window where FW is already in RDDM
+	 * but DEV_ERR_NOTIFY has not yet been set by the MHI status callback.
+	 */
+	return test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state) ||
+		pci_priv->pci_link_down_ind ||
+		(pci_priv->pci_link_state == PCI_LINK_UP &&
+		 pci_priv->mhi_ctrl &&
+		 mhi_get_exec_env(pci_priv->mhi_ctrl) == MHI_EE_RDDM);
+}
+EXPORT_SYMBOL(cnss_pci_check_device_down);
+
 int cnss_pci_shutdown_cleanup(struct cnss_pci_data *pci_priv)
 {
 	if (!pci_priv) {
