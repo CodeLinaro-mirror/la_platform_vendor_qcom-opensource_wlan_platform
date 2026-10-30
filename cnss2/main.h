@@ -422,6 +422,7 @@ enum cnss_driver_state {
 	CNSS_POWERING_ON,
 	CNSS_SEC_DOWNLOAD,
 	CNSS_RADIO_OFF,
+	CNSS_RECOVERY_NO_DUMP,
 };
 
 struct cnss_recovery_data {
@@ -700,6 +701,7 @@ struct cnss_plat_data {
 	struct list_head cnss_tcdev_list;
 	struct mutex tcdev_lock; /* mutex for cooling devices list access */
 	spinlock_t event_lock; /* spinlock for driver work event handling */
+	spinlock_t recovery_lock; /* serialize recovery scheduling decisions */
 	struct work_struct event_work;
 	struct workqueue_struct *event_wq;
 	struct work_struct recovery_work;

@@ -204,6 +204,9 @@ static int cnss_stats_show_state(struct seq_file *s,
 		case CNSS_RADIO_OFF:
 			seq_puts(s, "RADIO OFF");
 			continue;
+		case CNSS_RECOVERY_NO_DUMP:
+			seq_puts(s, "RECOVERY NO DUMP");
+			continue;
 		}
 
 		seq_printf(s, "UNKNOWN-%d", i);

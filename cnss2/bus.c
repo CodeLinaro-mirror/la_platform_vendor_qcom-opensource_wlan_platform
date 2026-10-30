@@ -654,6 +654,19 @@ int cnss_bus_is_device_down(struct cnss_plat_data *plat_priv)
 	}
 }
 
+bool cnss_bus_is_in_rddm_ee(struct cnss_plat_data *plat_priv)
+{
+	if (!plat_priv)
+		return false;
+
+	switch (plat_priv->bus_type) {
+	case CNSS_BUS_PCI:
+		return cnss_pci_is_in_rddm_ee(plat_priv->bus_priv);
+	default:
+		return false;
+	}
+}
+
 int cnss_bus_shutdown_cleanup(struct cnss_plat_data *plat_priv)
 {
 	if (!plat_priv)

@@ -60,6 +60,7 @@ int cnss_bus_update_uevent(struct cnss_plat_data *plat_priv,
 int cnss_bus_config_io_coherency(struct cnss_plat_data *plat_priv,
 				 bool reset);
 int cnss_bus_is_device_down(struct cnss_plat_data *plat_priv);
+bool cnss_bus_is_in_rddm_ee(struct cnss_plat_data *plat_priv);
 int cnss_bus_shutdown_cleanup(struct cnss_plat_data *plat_priv);
 int cnss_bus_check_link_status(struct cnss_plat_data *plat_priv);
 int cnss_bus_recover_link_down(struct cnss_plat_data *plat_priv);

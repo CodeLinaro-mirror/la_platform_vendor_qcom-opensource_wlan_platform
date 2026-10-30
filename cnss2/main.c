@@ -1700,6 +1700,7 @@ static int cnss_fw_ready_hdlr(struct cnss_plat_data *plat_priv)
 	cnss_timer_delete(&plat_priv->fw_boot_timer);
 	set_bit(CNSS_FW_READY, &plat_priv->driver_state);
 	clear_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state);
+	clear_bit(CNSS_RECOVERY_NO_DUMP, &plat_priv->driver_state);
 
 	cnss_wlfw_send_pcie_gen_speed_sync(plat_priv);
 	cnss_send_subsys_restart_level_msg(plat_priv);
@@ -3856,6 +3857,8 @@ static const char *cnss_recovery_reason_to_str(enum cnss_recovery_reason reason)
 		return "FW_ASSERTION_FAIL";
 	case CNSS_REASON_FATAL_ERROR:
 		return "FATAL_ERROR";
+	case CNSS_REASON_USER_RECOVERY_NO_DUMP:
+		return "USER_RECOVERY_NO_DUMP";
 	}
 
 	return "UNKNOWN";
@@ -3946,6 +3949,8 @@ static int cnss_do_recovery(struct cnss_plat_data *plat_priv,
 	case CNSS_REASON_TIMEOUT:
 		collect_wl_dump_over_bt = true;
 		break;
+	case CNSS_REASON_USER_RECOVERY_NO_DUMP:
+		goto self_recovery;
 	default:
 		cnss_pr_err("Unsupported recovery reason: %s(%d)\n",
 			    cnss_recovery_reason_to_str(reason), reason);
@@ -3962,6 +3967,9 @@ static int cnss_do_recovery(struct cnss_plat_data *plat_priv,
 self_recovery:
 	cnss_pr_dbg("Going for self recovery\n");
 	cnss_bus_dev_shutdown(plat_priv);
+
+	if (test_bit(CNSS_RECOVERY_NO_DUMP, &plat_priv->driver_state))
+		clear_bit(CNSS_RECOVERY_NO_DUMP, &plat_priv->driver_state);
 
 	if (test_bit(CNSS_IN_SUSPEND_RESUME, &plat_priv->driver_state))
 		clear_bit(CNSS_IN_SUSPEND_RESUME, &plat_priv->driver_state);
@@ -4068,7 +4076,28 @@ void cnss_schedule_recovery(struct device *dev,
 {
 	struct cnss_plat_data *plat_priv = cnss_bus_dev_to_plat_priv(dev);
 	struct cnss_recovery_data *data;
+	unsigned long flags;
 	int gfp = GFP_KERNEL;
+	int ret;
+
+	spin_lock_irqsave(&plat_priv->recovery_lock, flags);
+	if (reason == CNSS_REASON_USER_RECOVERY_NO_DUMP &&
+	    cnss_bus_is_in_rddm_ee(plat_priv)) {
+		spin_unlock_irqrestore(&plat_priv->recovery_lock, flags);
+		cnss_pr_dbg("Device already in RDDM, ignore no-dump recovery\n");
+		return;
+	}
+
+	if (reason == CNSS_REASON_RDDM &&
+	    test_bit(CNSS_RECOVERY_NO_DUMP, &plat_priv->driver_state)) {
+		spin_unlock_irqrestore(&plat_priv->recovery_lock, flags);
+		cnss_pr_dbg("No-dump recovery in progress, ignore RDDM recovery\n");
+		return;
+	}
+
+	if (reason == CNSS_REASON_USER_RECOVERY_NO_DUMP)
+		set_bit(CNSS_RECOVERY_NO_DUMP, &plat_priv->driver_state);
+	spin_unlock_irqrestore(&plat_priv->recovery_lock, flags);
 
 	if (!test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state))
 		cnss_bus_update_status(plat_priv, CNSS_FW_DOWN);
@@ -4076,6 +4105,9 @@ void cnss_schedule_recovery(struct device *dev,
 	if (test_bit(CNSS_DRIVER_UNLOADING, &plat_priv->driver_state) ||
 	    test_bit(CNSS_DRIVER_IDLE_SHUTDOWN, &plat_priv->driver_state)) {
 		cnss_pr_dbg("Driver unload or idle shutdown is in progress, ignore schedule recovery\n");
+		if (reason == CNSS_REASON_USER_RECOVERY_NO_DUMP)
+			clear_bit(CNSS_RECOVERY_NO_DUMP,
+				  &plat_priv->driver_state);
 		return;
 	}
 
@@ -4083,13 +4115,23 @@ void cnss_schedule_recovery(struct device *dev,
 		gfp = GFP_ATOMIC;
 
 	data = kzalloc(sizeof(*data), gfp);
-	if (!data)
+	if (!data) {
+		if (reason == CNSS_REASON_USER_RECOVERY_NO_DUMP)
+			clear_bit(CNSS_RECOVERY_NO_DUMP,
+				  &plat_priv->driver_state);
 		return;
+	}
 
 	data->reason = reason;
-	cnss_driver_event_post(plat_priv,
-			       CNSS_DRIVER_EVENT_RECOVERY,
-			       0, data);
+	ret = cnss_driver_event_post(plat_priv,
+				     CNSS_DRIVER_EVENT_RECOVERY,
+				     0, data);
+	if (ret) {
+		if (reason == CNSS_REASON_USER_RECOVERY_NO_DUMP)
+			clear_bit(CNSS_RECOVERY_NO_DUMP,
+				  &plat_priv->driver_state);
+		kfree(data);
+	}
 }
 EXPORT_SYMBOL(cnss_schedule_recovery);
 
@@ -7203,6 +7245,7 @@ static void cnss_remove_sysfs(struct cnss_plat_data *plat_priv)
 static int cnss_event_work_init(struct cnss_plat_data *plat_priv)
 {
 	spin_lock_init(&plat_priv->event_lock);
+	spin_lock_init(&plat_priv->recovery_lock);
 	plat_priv->event_wq = alloc_workqueue("cnss_driver_event",
 					      WQ_UNBOUND, 1);
 	if (!plat_priv->event_wq) {

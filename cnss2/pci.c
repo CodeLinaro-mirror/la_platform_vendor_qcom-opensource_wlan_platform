@@ -2221,6 +2221,19 @@ int cnss_pcie_is_device_down(struct cnss_pci_data *pci_priv)
 		pci_priv->pci_link_down_ind;
 }
 
+bool cnss_pci_is_in_rddm_ee(struct cnss_pci_data *pci_priv)
+{
+	if (!pci_priv || !pci_priv->mhi_ctrl)
+		return false;
+
+	if (!test_bit(CNSS_MHI_POWER_ON, &pci_priv->mhi_state) ||
+	    pci_priv->pci_link_state == PCI_LINK_DOWN ||
+	    pci_priv->pci_link_down_ind)
+		return false;
+
+	return mhi_get_exec_env(pci_priv->mhi_ctrl) == MHI_EE_RDDM;
+}
+
 int cnss_pci_is_device_down(struct device *dev)
 {
 	struct cnss_pci_data *pci_priv = cnss_get_pci_priv(to_pci_dev(dev));
