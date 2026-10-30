@@ -182,7 +182,7 @@ static void cnss_pool_deinit(void)
 	}
 }
 
-void cnss_assign_prealloc_pool(unsigned long device_id)
+static void cnss_assign_prealloc_pool(unsigned long device_id)
 {
 	pr_info("cnss_prealloc: assign cnss pool for device id 0x%lx", device_id);
 
@@ -403,4 +403,3 @@ static void __exit cnss_prealloc_exit(void)
 
 module_init(cnss_prealloc_init);
 module_exit(cnss_prealloc_exit);
-

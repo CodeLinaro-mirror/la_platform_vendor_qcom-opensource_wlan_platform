@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Copyright (c) 2018-2021, The Linux Foundation. All rights reserved. */
 
+#include <linux/version.h>
 #include <net/genetlink.h>
 #ifdef CONFIG_CNSS_OUT_OF_TREE
 #include "cnss_nl.h"
@@ -66,8 +67,13 @@ static const struct nla_policy cld80211_policy[CLD80211_ATTR_MAX + 1] = {
 	[CLD80211_ATTR_CMD_TAG_DATA] = { .type = NLA_NESTED },
 };
 
-static int cld80211_pre_doit(const struct genl_ops *ops, struct sk_buff *skb,
-			     struct genl_info *info)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+static int cld80211_pre_doit(const struct genl_split_ops *ops,
+			     struct sk_buff *skb, struct genl_info *info)
+#else
+static int cld80211_pre_doit(const struct genl_ops *ops,
+			     struct sk_buff *skb, struct genl_info *info)
+#endif
 {
 	u8 cmd_id = ops->cmd;
 	struct cld80211_nl_data *nl = get_local_ctx();

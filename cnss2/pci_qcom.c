@@ -4,6 +4,8 @@
 #include "pci_platform.h"
 #include "debug.h"
 
+#include <linux/of_address.h>
+
 static struct cnss_msi_config msi_config = {
 	.total_vectors = 32,
 	.total_users = MSI_USERS,
@@ -560,6 +562,86 @@ static int cnss_pci_smmu_fault_handler(struct iommu_domain *domain,
 	return -ENOSYS;
 }
 
+/* Trim an inclusive envelope; interior holes remain allocator reservations. */
+static int cnss_pci_trim_iova_window(u64 *start, u64 *end,
+				     u64 resv_start, u64 resv_len)
+{
+	u64 resv_end;
+
+	if (*start > *end || !resv_len ||
+	    resv_len - 1 > U64_MAX - resv_start)
+		return -ERANGE;
+	resv_end = resv_start + resv_len - 1;
+	if (resv_end < *start || resv_start > *end)
+		return 0;
+	if (resv_start <= *start && resv_end >= *end)
+		return -ERANGE;
+	if (resv_start <= *start) {
+		*start = resv_end + 1;
+		return 1;
+	}
+	if (resv_end >= *end) {
+		*end = resv_start - 1;
+		return 1;
+	}
+	return 0;
+}
+
+static int cnss_pci_get_iova_window(struct cnss_pci_data *pci_priv)
+{
+	struct device *dev = &pci_priv->pci_dev->dev;
+	struct iommu_domain *domain = pci_priv->iommu_domain;
+	struct iommu_resv_region *region;
+	dma_addr_t alloc_start, alloc_end;
+	u64 start, end;
+	bool changed;
+	int ret;
+	LIST_HEAD(reservations);
+
+	/* Use the same bounds and reservations as the Qualcomm fastmap DMA API.
+	 * A reserved-memory iommu-addresses tuple is NOT a usable DMA pool.
+	 */
+	ret = qcom_iommu_get_fast_iova_range(dev, &alloc_start, &alloc_end);
+	if (ret)
+		return ret;
+	start = alloc_start;
+	end = min_t(u64, alloc_end, DMA_BIT_MASK(32));
+	if (domain->geometry.force_aperture) {
+		start = max_t(u64, start, domain->geometry.aperture_start);
+		end = min_t(u64, end, domain->geometry.aperture_end);
+	}
+	if (start > end)
+		return -ERANGE;
+
+	qcom_iommu_get_resv_regions(dev, &reservations);
+
+	/* Reservations need not be sorted and may overlap or touch. Iterate
+	 * until neither end changes. Do not select a single arbitrary hole:
+	 * the MHI envelope must cover all addresses the DMA API can allocate.
+	 */
+	do {
+		changed = false;
+		list_for_each_entry(region, &reservations, list) {
+			ret = cnss_pci_trim_iova_window(&start, &end,
+							region->start, region->length);
+			if (ret < 0)
+				goto out;
+			changed |= ret > 0;
+		}
+	} while (changed);
+
+	if (end - start >= SIZE_MAX) {
+		ret = -ERANGE;
+		goto out;
+	}
+	pci_priv->smmu_iova_start = start;
+	pci_priv->smmu_iova_len = end - start + 1;
+	ret = 0;
+out:
+	iommu_put_resv_regions(dev, &reservations);
+	return ret;
+}
+
 int cnss_pci_init_smmu(struct cnss_pci_data *pci_priv)
 {
 	struct pci_dev *pci_dev = pci_priv->pci_dev;
@@ -567,7 +649,6 @@ int cnss_pci_init_smmu(struct cnss_pci_data *pci_priv)
 	struct device_node *of_node;
 	struct resource *res;
 	const char *iommu_dma_type;
-	u32 addr_win[2];
 	int ret = 0;
 
 	of_node = of_parse_phandle(pci_dev->dev.of_node, "qcom,iommu-group", 0);
@@ -577,26 +658,31 @@ int cnss_pci_init_smmu(struct cnss_pci_data *pci_priv)
 	cnss_pr_dbg("Initializing SMMU\n");
 
 	pci_priv->iommu_domain = iommu_get_domain_for_dev(&pci_dev->dev);
+	if (!pci_priv->iommu_domain) {
+		cnss_pr_err("No IOMMU domain for PCI device\n");
+		of_node_put(of_node);
+		return -ENODEV;
+	}
+
 	ret = of_property_read_string(of_node, "qcom,iommu-dma",
 				      &iommu_dma_type);
 	if (!ret && !strcmp("fastmap", iommu_dma_type)) {
+		ret = cnss_pci_get_iova_window(pci_priv);
+		if (ret) {
+			of_node_put(of_node);
+			return ret;
+		}
 		cnss_pr_dbg("Enabling SMMU S1 stage\n");
 		pci_priv->smmu_s1_enable = true;
-		iommu_set_fault_handler(pci_priv->iommu_domain,
-					cnss_pci_smmu_fault_handler, pci_priv);
+		if (pci_priv->iommu_domain->cookie_type == IOMMU_COOKIE_NONE)
+			iommu_set_fault_handler(pci_priv->iommu_domain,
+						cnss_pci_smmu_fault_handler,
+						pci_priv);
+		else
+			cnss_pr_dbg("Generic SMMU fault handler is unavailable on DMA domain\n");
 		cnss_register_iommu_fault_handler_irq(pci_priv);
 	}
 
-	ret = of_property_read_u32_array(of_node,  "qcom,iommu-dma-addr-pool",
-					 addr_win, ARRAY_SIZE(addr_win));
-	if (ret) {
-		cnss_pr_err("Invalid SMMU size window, err = %d\n", ret);
-		of_node_put(of_node);
-		return ret;
-	}
-
-	pci_priv->smmu_iova_start = addr_win[0];
-	pci_priv->smmu_iova_len = addr_win[1];
 	cnss_pr_dbg("smmu_iova_start: %pa, smmu_iova_len: 0x%zx\n",
 		    &pci_priv->smmu_iova_start,
 		    pci_priv->smmu_iova_len);
@@ -672,4 +758,3 @@ void cnss_pci_wake_gpio_deinit(struct cnss_pci_data *pci_priv)
 {
 }
 #endif
-

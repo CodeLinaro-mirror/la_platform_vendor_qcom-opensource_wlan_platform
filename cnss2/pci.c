@@ -16,6 +16,7 @@
 #include <linux/suspend.h>
 #include <linux/version.h>
 #include <linux/sched.h>
+#include <linux/sched/clock.h>
 
 #include "main.h"
 #include "bus.h"
@@ -92,6 +93,10 @@ static DEFINE_SPINLOCK(time_sync_lock);
 #define MHI_SUSPEND_RETRY_DELAY_US		5000
 
 #define BOOT_DEBUG_TIMEOUT_MS			7000
+
+#define PCIE_SWITCH_EP_READY_DELAY_US_MIN	5000
+#define PCIE_SWITCH_EP_READY_DELAY_US_MAX	5100
+#define PCIE_SWITCH_EP_READY_RETRY_COUNT_MAX	20
 
 #define HANG_DATA_LENGTH		384
 #define HST_HANG_DATA_OFFSET		((3 * 1024 * 1024) - HANG_DATA_LENGTH)
@@ -1500,6 +1505,52 @@ out:
 	return ret;
 }
 
+static int cnss_pci_wait_for_switch_link(struct cnss_pci_data *pci_priv)
+{
+	struct pci_dev *pci_dev = pci_priv->pci_dev;
+	struct pci_dev *dsp_dev = pci_dev->bus->self;
+	u32 link_capability;
+	u16 link_status = 0;
+	int retry_count = 0;
+	int ret;
+	bool link_trained;
+
+	if (pci_priv->plat_priv->pcie_switch_type != PCIE_SWITCH_NTN3)
+		return 0;
+
+	if (!dsp_dev || pci_pcie_type(dsp_dev) != PCI_EXP_TYPE_DOWNSTREAM)
+		return -ENODEV;
+
+	ret = pcie_capability_read_dword(dsp_dev, PCI_EXP_LNKCAP,
+					 &link_capability);
+	if (ret)
+		return ret;
+
+	while (retry_count++ < PCIE_SWITCH_EP_READY_RETRY_COUNT_MAX) {
+		usleep_range(PCIE_SWITCH_EP_READY_DELAY_US_MIN,
+			     PCIE_SWITCH_EP_READY_DELAY_US_MAX);
+
+		ret = pcie_capability_read_word(dsp_dev, PCI_EXP_LNKSTA,
+						&link_status);
+		if (ret)
+			continue;
+
+		if (link_capability & PCI_EXP_LNKCAP_DLLLARC)
+			link_trained = !(link_status & PCI_EXP_LNKSTA_LT) &&
+				       (link_status & PCI_EXP_LNKSTA_DLLLA);
+		else
+			link_trained = !(link_status & PCI_EXP_LNKSTA_LT);
+
+		if (link_trained)
+			return 0;
+	}
+
+	cnss_pr_err("PCIe switch link for %s not ready, status 0x%04x, err %d\n",
+		    pci_name(pci_dev), link_status, ret);
+
+	return -ETIMEDOUT;
+}
+
 int cnss_resume_pci_link(struct cnss_pci_data *pci_priv)
 {
 	int ret = 0;
@@ -1513,6 +1564,12 @@ int cnss_resume_pci_link(struct cnss_pci_data *pci_priv)
 	}
 
 	ret = cnss_set_pci_link(pci_priv, PCI_LINK_UP);
+	if (ret) {
+		ret = -EAGAIN;
+		goto out;
+	}
+
+	ret = cnss_pci_wait_for_switch_link(pci_priv);
 	if (ret) {
 		ret = -EAGAIN;
 		goto out;
@@ -5145,8 +5202,8 @@ int cnss_smmu_map(struct device *dev,
 
 	cnss_pr_dbg("IOMMU map: iova %lx, len %zu\n", iova, len);
 
-	ret = iommu_map(pci_priv->iommu_domain, iova,
-			rounddown(paddr, PAGE_SIZE), len, flag);
+	ret = cnss_iommu_map(pci_priv->iommu_domain, iova,
+			     rounddown(paddr, PAGE_SIZE), len, flag);
 	if (ret) {
 		cnss_pr_err("PA to IOVA mapping failed, ret %d\n", ret);
 		return ret;
@@ -5215,7 +5272,7 @@ int cnss_get_soc_info(struct device *dev, struct cnss_soc_info *info)
 	info->board_id = plat_priv->board_info.board_id;
 	info->soc_id = plat_priv->soc_info.soc_id;
 	info->fw_version = plat_priv->fw_version_info.fw_version;
-	strlcpy(info->fw_build_timestamp,
+	strscpy(info->fw_build_timestamp,
 		plat_priv->fw_version_info.fw_build_timestamp,
 		sizeof(info->fw_build_timestamp));
 	memcpy(&info->device_version, &plat_priv->device_version,
@@ -6343,7 +6400,8 @@ static char *cnss_mhi_notify_status_to_str(enum mhi_callback status)
 		return "FATAL_ERROR";
 	case MHI_CB_EE_MISSION_MODE:
 		return "MISSION_MODE";
-#if IS_ENABLED(CONFIG_MHI_BUS_MISC)
+#if IS_ENABLED(CONFIG_MHI_BUS_MISC) && \
+	(LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0))
 	case MHI_CB_FALLBACK_IMG:
 		return "FW_FALLBACK";
 #endif
@@ -6471,7 +6529,8 @@ static void cnss_mhi_notify_status(struct mhi_controller *mhi_ctrl,
 		cnss_pci_update_status(pci_priv, CNSS_FW_DOWN);
 		cnss_reason = CNSS_REASON_RDDM;
 		break;
-#if IS_ENABLED(CONFIG_MHI_BUS_MISC)
+#if IS_ENABLED(CONFIG_MHI_BUS_MISC) && \
+	(LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0))
 	case MHI_CB_FALLBACK_IMG:
 		/* for kiwi_v2 binary fallback is used, skip path fallback here */
 		if (!(pci_priv->device_id == KIWI_DEVICE_ID &&
@@ -6682,7 +6741,8 @@ static int cnss_pci_register_mhi(struct cnss_pci_data *pci_priv)
 	mhi_ctrl->cntrl_dev = &pci_dev->dev;
 
 	mhi_ctrl->fw_image = plat_priv->firmware_name;
-#if IS_ENABLED(CONFIG_MHI_BUS_MISC)
+#if IS_ENABLED(CONFIG_MHI_BUS_MISC) && \
+	(LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0))
 	mhi_ctrl->fallback_fw_image = plat_priv->fw_fallback_name;
 #endif
 
@@ -6704,12 +6764,11 @@ static int cnss_pci_register_mhi(struct cnss_pci_data *pci_priv)
 	if (pci_priv->smmu_s1_enable) {
 		mhi_ctrl->iova_start = pci_priv->smmu_iova_start;
 		mhi_ctrl->iova_stop = pci_priv->smmu_iova_start +
-					pci_priv->smmu_iova_len;
+					pci_priv->smmu_iova_len - 1;
 	} else {
 		mhi_ctrl->iova_start = 0;
 		mhi_ctrl->iova_stop = pci_priv->dma_bit_mask;
 	}
-
 	mhi_ctrl->status_cb = cnss_mhi_notify_status;
 	mhi_ctrl->runtime_get = cnss_mhi_pm_runtime_get;
 	mhi_ctrl->runtime_put = cnss_mhi_pm_runtime_put_noidle;

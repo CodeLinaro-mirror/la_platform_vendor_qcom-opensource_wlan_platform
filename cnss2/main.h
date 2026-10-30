@@ -7,6 +7,15 @@
 #ifndef _CNSS_MAIN_H
 #define _CNSS_MAIN_H
 
+#include <linux/version.h>
+
+/* Linux 6.16 renamed the timer helper interfaces. */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+#define from_timer timer_container_of
+#define del_timer timer_delete
+#define del_timer_sync timer_delete_sync
+#endif
+
 #if IS_ENABLED(CONFIG_ARM) || IS_ENABLED(CONFIG_ARM64)
 #include <asm/arch_timer.h>
 #endif
@@ -47,6 +56,17 @@
 #include "qmi.h"
 #include "cnss_prealloc.h"
 #include "cnss_common.h"
+
+static inline int cnss_iommu_map(struct iommu_domain *domain,
+				 unsigned long iova, phys_addr_t paddr,
+				 size_t size, int prot)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+	return iommu_map(domain, iova, paddr, size, prot, GFP_KERNEL);
+#else
+	return iommu_map(domain, iova, paddr, size, prot);
+#endif
+}
 
 #define MAX_NO_OF_MAC_ADDR		4
 #define QMI_WLFW_MAX_TIMESTAMP_LEN	32

@@ -1140,11 +1140,18 @@ int cnss_bus_dsp_link_enable(struct cnss_plat_data *plat_priv)
 	while (retry_count++ < DSP_LINK_ENABLE_RETRY_COUNT_MAX) {
 		ret = cnss_bus_dsp_link_control(plat_priv, true);
 		if (!ret)
-			break;
+			return 0;
+		/* Do not overwrite the last link failure with a GPIO success. */
+		if (retry_count == DSP_LINK_ENABLE_RETRY_COUNT_MAX)
+			return ret;
 
-		cnss_bus_dsp_link_control(plat_priv, false);
+		ret = cnss_bus_dsp_link_control(plat_priv, false);
+		if (ret)
+			return ret;
 		cnss_pr_err("DSP<->WLAN link train failed, retry...\n");
-		cnss_select_pinctrl_state(plat_priv, false);
+		ret = cnss_select_pinctrl_state(plat_priv, false);
+		if (ret)
+			return ret;
 		usleep_range(DSP_LINK_ENABLE_DELAY_TIME_US_MIN,
 			     DSP_LINK_ENABLE_DELAY_TIME_US_MAX);
 		ret = cnss_select_pinctrl_enable(plat_priv);
@@ -1181,7 +1188,11 @@ int cnss_power_on_device(struct cnss_plat_data *plat_priv, bool reset)
 #ifdef CONFIG_PCIE_SWITCH_SUPPORT
 	if (plat_priv->bus_priv &&
 	    (plat_priv->bus_type == CNSS_BUS_PCI)) {
-		cnss_bus_dsp_link_control(plat_priv, false);
+		ret = cnss_bus_dsp_link_control(plat_priv, false);
+		if (ret) {
+			cnss_pr_err("Failed to disable bus dsp link, err = %d\n", ret);
+			goto out;
+		}
 		dsp_link_disabled = true;
 	}
 #endif
@@ -1229,6 +1240,9 @@ int cnss_power_on_device(struct cnss_plat_data *plat_priv, bool reset)
 		ret = cnss_bus_dsp_link_enable(plat_priv);
 		if (ret) {
 			cnss_pr_err("Failed to enable bus dsp link, err = %d\n", ret);
+			/* Keep the failed endpoint isolated while removing its power. */
+			cnss_bus_dsp_link_control(plat_priv, false);
+			cnss_select_pinctrl_state(plat_priv, false);
 			goto clk_off;
 		}
 	}
@@ -1633,7 +1647,7 @@ int cnss_aop_ol_cpr_cfg_setup(struct cnss_plat_data *plat_priv,
 			u32 wake_volt = 0, sleep_volt = 0;
 
 			if (plat_vreg_param[j].vreg[0] == '\0')
-				strlcpy(plat_vreg_param[j].vreg, vreg,
+				strscpy(plat_vreg_param[j].vreg, vreg,
 					sizeof(plat_vreg_param[j].vreg));
 			else if (!strnstr(plat_vreg_param[j].vreg, vreg,
 					  strlen(plat_vreg_param[j].vreg)))
@@ -1985,7 +1999,7 @@ int cnss_dev_specific_power_on(struct cnss_plat_data *plat_priv)
 }
 
 #ifdef CONFIG_PCIE_SWITCH_SUPPORT
-int cnss_power_reset(struct cnss_plat_data *plat_priv)
+static int cnss_power_reset(struct cnss_plat_data *plat_priv)
 {
 	int ret = 0;
 	struct device *dev;

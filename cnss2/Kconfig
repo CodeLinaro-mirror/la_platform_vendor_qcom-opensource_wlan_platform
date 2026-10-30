@@ -10,6 +10,21 @@ config CNSS2
 	  This driver also adds support to integrate WLAN module to subsystem
 	  restart framework.
 
+config PCIE_SWITCH_SUPPORT
+	bool "CNSS PCIe switch downstream-port control"
+	depends on CNSS2 && PCI_MSM
+	help
+	  Build the switch-aware power, state-save and MHI paths. Runtime
+	  selection is restricted to boards declaring an NTN3 PCIe switch.
+	  Requires msm_pcie_dsp_link_control from the PCIe controller driver.
+
+config PCIE_SWITCH_RETRAIN_LINK_SUPPORT
+	bool "CNSS PCIe switch downstream-port speed retraining"
+	depends on PCIE_SWITCH_SUPPORT
+	help
+	  Handle MHI bandwidth requests on the endpoint's downstream port
+	  rather than the shared root port. Requires msm_pcie_retrain_port_link.
+
 config CNSS2_DEBUG
 	bool "CNSS2 Platform Driver Debug Support"
 	depends on CNSS2
