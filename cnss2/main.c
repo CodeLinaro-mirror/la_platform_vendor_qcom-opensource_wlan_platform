@@ -8176,8 +8176,14 @@ static int cnss_tcdev_set_cur_state(struct thermal_cooling_device *tcdev,
 	ret = cnss_bus_set_therm_cdev_state(plat_priv,
 					    thermal_state,
 					    cnss_tcdev->tcdev_id);
-	if (!ret)
+	if (!ret) {
 		cnss_tcdev->curr_thermal_state = thermal_state;
+	} else if (test_bit(CNSS_POWER_OFF, &plat_priv->driver_state)) {
+		cnss_pr_info("Caching thermal state %ld for cdev id %d while device is powered off",
+			     thermal_state, cnss_tcdev->tcdev_id);
+		cnss_tcdev->curr_thermal_state = thermal_state;
+		ret = 0;
+	}
 	mutex_unlock(&plat_priv->tcdev_lock);
 	if (ret) {
 		cnss_pr_err("Setting Current Thermal State Failed: %d,for cdev id %d",
