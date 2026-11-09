@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Copyright (c) 2016-2021, The Linux Foundation. All rights reserved. */
-/* Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved. */
-
+/* Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries. */
 
 #include <linux/err.h>
+#include <linux/moduleparam.h>
 #include <linux/seq_file.h>
 #include <linux/debugfs.h>
 #include "main.h"
@@ -21,6 +21,39 @@
 #define DEFAULT_IPC_LOG_LEVEL			DEBUG_LOG
 
 enum log_level cnss_kernel_log_level = DEFAULT_KERNEL_LOG_LEVEL;
+
+static int cnss_kernel_log_level_param_set(const char *val,
+					   const struct kernel_param *kp)
+{
+	u32 level;
+	int ret;
+
+	ret = kstrtou32(val, 0, &level);
+	if (ret)
+		return ret;
+
+	if (level >= MAX_LOG)
+		return -EINVAL;
+
+	cnss_kernel_log_level = level;
+
+	return 0;
+}
+
+static int cnss_kernel_log_level_param_get(char *buffer,
+					   const struct kernel_param *kp)
+{
+	return scnprintf(buffer, PAGE_SIZE, "%u\n", cnss_kernel_log_level);
+}
+
+static const struct kernel_param_ops cnss_kernel_log_level_param_ops = {
+	.set = cnss_kernel_log_level_param_set,
+	.get = cnss_kernel_log_level_param_get,
+};
+
+module_param_cb(kern_log_level, &cnss_kernel_log_level_param_ops, NULL, 0644);
+MODULE_PARM_DESC(kern_log_level,
+	"Kernel log level, 3: ERR, 4: WARN, 6: INFO, 7: DEBUG, 8: DEBUG_HI");
 
 #if IS_ENABLED(CONFIG_IPC_LOGGING)
 void *cnss_ipc_log_context;
@@ -851,6 +884,9 @@ static ssize_t cnss_control_params_debug_write(struct file *fp,
 	else if (strcmp(cmd, "time_sync_period") == 0)
 		plat_priv->ctrl_params.time_sync_period = val;
 	else if (strcmp(cmd, "kern_log_level") == 0) {
+		pr_warn_once("cnss: %s is deprecated, use %s\n",
+			     "control_params kern_log_level",
+			     "/sys/module/cnss2/parameters/kern_log_level");
 		if (val < MAX_LOG)
 			cnss_kernel_log_level = val;
 	} else if (strcmp(cmd, "ipc_log_level") == 0) {
@@ -1387,7 +1423,7 @@ void cnss_debug_ipc_log_print(void *log_ctx, char *process, const char *fn,
 			break;
 		case DEBUG_LOG:
 		case DEBUG_HI_LOG:
-			pr_debug("cnss: %pV", &vaf);
+			printk(KERN_DEBUG "cnss: %pV", &vaf);
 			break;
 #endif
 		default:
