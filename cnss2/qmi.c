@@ -653,6 +653,43 @@ out:
 	return ret;
 }
 
+int cnss_wlfw_bmps_ctrl_send_sync(struct cnss_plat_data *plat_priv,
+				  bool disable)
+{
+	struct wlfw_bmps_ctrl_req_msg_v01 *req;
+	struct wlfw_bmps_ctrl_resp_msg_v01 *resp;
+	int ret;
+
+	cnss_pr_dbg("Sending BMPS ctrl: disable=%d, state: 0x%lx\n",
+		    disable, plat_priv->driver_state);
+
+	req = kzalloc(sizeof(*req), GFP_KERNEL);
+	if (!req)
+		return -ENOMEM;
+
+	resp = kzalloc(sizeof(*resp), GFP_KERNEL);
+	if (!resp) {
+		kfree(req);
+		return -ENOMEM;
+	}
+
+	req->bmps_state = disable ? QMI_WLFW_BMPS_DISABLE_V01 :
+				    QMI_WLFW_BMPS_ENABLE_V01;
+
+	ret = qmi_send_wait(&plat_priv->qmi_wlfw, req, resp,
+			    wlfw_bmps_ctrl_req_msg_v01_ei,
+			    wlfw_bmps_ctrl_resp_msg_v01_ei,
+			    QMI_WLFW_BMPS_CTRL_REQ_V01,
+			    WLFW_BMPS_CTRL_REQ_MSG_V01_MAX_MSG_LEN,
+			    QMI_WLFW_TIMEOUT_MS);
+	if (ret < 0)
+		cnss_pr_err("Failed to send BMPS ctrl req, err: %d\n", ret);
+
+	kfree(resp);
+	kfree(req);
+	return ret;
+}
+
 int cnss_wlfw_tgt_cap_send_sync(struct cnss_plat_data *plat_priv)
 {
 	struct wlfw_cap_req_msg_v01 *req;
@@ -889,7 +926,7 @@ static int cnss_get_bdf_file_name(struct cnss_plat_data *plat_priv,
 	switch (bdf_type) {
 	case CNSS_BDF_ELF:
 		if (plat_priv->bdfname_dt[0] != 0) {
-			snprintf(filename_tmp, filename_len,
+			snprintf(filename_tmp, filename_len, "%s",
 				 plat_priv->bdfname_dt);
 			cnss_pr_dbg("filename_tmp:%s len:%d\n",
 				    filename_tmp, filename_len);
@@ -2202,6 +2239,15 @@ int cnss_wlfw_wlan_mode_send_sync(struct cnss_plat_data *plat_priv,
 	req->hw_debug_valid = 1;
 	req->hw_debug = 0;
 
+	if (mode == CNSS_MISSION) {
+		req->wlan_on_time_usec_valid = 1;
+		req->wlan_on_time_usec = plat_priv->wlan_on_time_usec;
+		req->wlan_off_time_usec_valid = 1;
+		req->wlan_off_time_usec = plat_priv->wlan_off_time_usec;
+		cnss_pr_dbg("Populated wlan_on_time_usec: %llu, wlan_off_time_usec: %llu\n",
+			    req->wlan_on_time_usec, req->wlan_off_time_usec);
+	}
+
 	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_wlan_mode_resp_msg_v01_ei, resp);
 	if (ret < 0) {
@@ -2245,7 +2291,9 @@ out:
 		cnss_pr_dbg("WLFW service is disconnected while sending mode off request\n");
 		ret = 0;
 	} else {
-		CNSS_QMI_ASSERT();
+		/* WLAN mode request failed — trigger RDDM to collect FW dump instead of BUG() */
+		cnss_pr_err("WLAN mode request failed, trigger FW assert for dump collection\n");
+		cnss_force_fw_assert(&plat_priv->plat_dev->dev);
 	}
 	kfree(req);
 	kfree(resp);

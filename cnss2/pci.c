@@ -11,18 +11,19 @@
 #include <linux/module.h>
 #include <linux/msi.h>
 #include <linux/of.h>
-#include <linux/version.h>
-#if (KERNEL_VERSION(7, 1, 0) > LINUX_VERSION_CODE)
 #include <linux/of_gpio.h>
-#else
-#include <linux/gpio/consumer.h>
-#endif
 #include <linux/vmalloc.h>
 #include <linux/suspend.h>
 #include <linux/sched.h>
 #include <linux/version.h>
 #include <linux/nmi.h>
 #include <linux/stacktrace.h>
+#ifdef CONFIG_DMA_CMA
+#define cnss_dev_get_cma_area(dev) ((dev)->cma_area)
+#else
+#define cnss_dev_get_cma_area(dev) (NULL)
+#endif
+
 #include "main.h"
 #include "bus.h"
 #include "debug.h"
@@ -2782,6 +2783,7 @@ static void cnss_pci_set_mhi_state_bit(struct cnss_pci_data *pci_priv,
 		clear_bit(CNSS_MHI_POWER_ON, &pci_priv->mhi_state);
 		clear_bit(CNSS_MHI_POWERING_OFF, &pci_priv->mhi_state);
 		clear_bit(CNSS_MHI_TRIGGER_RDDM, &pci_priv->mhi_state);
+		clear_bit(CNSS_MHI_RDDM, &pci_priv->mhi_state);
 		clear_bit(CNSS_MHI_RDDM_DONE, &pci_priv->mhi_state);
 		break;
 	case CNSS_MHI_SUSPEND:
@@ -5033,7 +5035,11 @@ static int cnss_pci_suspend(struct device *dev)
 		/* pcie link will be suspend by pcie PM */
 		goto out;
 
-	if (test_bit(CNSS_IN_COLD_BOOT_CAL, &plat_priv->driver_state)) {
+	if (test_bit(CNSS_IN_COLD_BOOT_CAL, &plat_priv->driver_state) ||
+	    test_bit(CNSS_DRIVER_LOADING, &plat_priv->driver_state) ||
+	    test_bit(CNSS_DRIVER_UNLOADING, &plat_priv->driver_state) ||
+	    test_bit(CNSS_DRIVER_IDLE_RESTART, &plat_priv->driver_state) ||
+	    test_bit(CNSS_DRIVER_IDLE_SHUTDOWN, &plat_priv->driver_state)) {
 		ret = -EAGAIN;
 		goto out;
 	}
@@ -7556,8 +7562,10 @@ retry:
 	if (mhi_ee == MHI_EE_RDDM) {
 		cnss_del_rddm_timer(pci_priv);
 		cnss_pr_info("Device in RDDM after link recovery, try to collect dump\n");
-		cnss_schedule_recovery(&pci_priv->pci_dev->dev,
-				       CNSS_REASON_RDDM);
+		/* Dedup: another concurrent recovery path may detect the same RDDM */
+		if (!test_and_set_bit(CNSS_MHI_RDDM, &pci_priv->mhi_state))
+			cnss_schedule_recovery(&pci_priv->pci_dev->dev,
+					       CNSS_REASON_RDDM);
 		return 0;
 	} else if (retry++ < RDDM_LINK_RECOVERY_RETRY) {
 		cnss_pr_dbg("Wait for RDDM after link recovery, retry #%d, Device EE: %d\n",
@@ -7646,8 +7654,10 @@ retry:
 	if (mhi_ee == MHI_EE_RDDM) {
 		cnss_del_rddm_timer(pci_priv);
 		cnss_pr_info("Device in RDDM after link recovery, try to collect dump\n");
-		cnss_schedule_recovery(&pci_priv->pci_dev->dev,
-				       CNSS_REASON_RDDM);
+		/* Dedup: another concurrent recovery path may detect the same RDDM */
+		if (!test_and_set_bit(CNSS_MHI_RDDM, &pci_priv->mhi_state))
+			cnss_schedule_recovery(&pci_priv->pci_dev->dev,
+					       CNSS_REASON_RDDM);
 		return 0;
 	} else if (retry++ < RDDM_LINK_RECOVERY_RETRY) {
 		cnss_pr_dbg("Wait for RDDM after link recovery, retry #%d, Device EE: %d\n",
@@ -8349,8 +8359,10 @@ static void cnss_dev_rddm_timeout_hdlr(struct timer_list *t)
 
 	if (mhi_ee == MHI_EE_RDDM) {
 		cnss_pr_info("Device MHI EE is RDDM, try to collect dump\n");
-		cnss_schedule_recovery(&pci_priv->pci_dev->dev,
-				       CNSS_REASON_RDDM);
+		/* Dedup: another concurrent recovery path may detect the same RDDM */
+		if (!test_and_set_bit(CNSS_MHI_RDDM, &pci_priv->mhi_state))
+			cnss_schedule_recovery(&pci_priv->pci_dev->dev,
+					       CNSS_REASON_RDDM);
 	} else {
 		cnss_mhi_debug_reg_dump(pci_priv);
 		cnss_pci_bhi_debug_reg_dump(pci_priv);
@@ -8459,6 +8471,9 @@ static void cnss_mhi_notify_status(struct mhi_controller *mhi_ctrl,
 		cnss_timer_delete(&plat_priv->fw_boot_timer);
 		cnss_del_rddm_timer(pci_priv);
 		cnss_pci_update_status(pci_priv, CNSS_FW_DOWN);
+		/* Dedup: another concurrent recovery path may detect the same RDDM */
+		if (test_and_set_bit(CNSS_MHI_RDDM, &pci_priv->mhi_state))
+			return;
 		cnss_reason = CNSS_REASON_RDDM;
 		break;
 #if IS_ENABLED(CONFIG_MHI_BUS_MISC) && \
@@ -8933,7 +8948,7 @@ static int cnss_pci_of_reserved_mem_device_init(struct cnss_pci_data *pci_priv)
 				    ret);
 	}
 
-	if (!dev_pci->cma_area)
+	if (!cnss_dev_get_cma_area(dev_pci))
 		cnss_pr_info("Invalid CMA area\n");
 
 	return ret;
