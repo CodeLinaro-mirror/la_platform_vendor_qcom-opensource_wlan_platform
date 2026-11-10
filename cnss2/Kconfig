@@ -179,3 +179,13 @@ config CNSS2_ENUM_WITH_LOW_SPEED
 	help
 	  Set link target speed to Gen1 before enum, and then restore default
 	  RC speed to re-establish link speed. For Genoa chip, needn't restore.
+
+config CNSS2_RECOVERY_DEFAULT_ENABLED
+	bool "Enable WLAN recovery by default"
+	depends on CNSS2
+	help
+	  If enabled, WLAN recovery (SSR) is enabled from driver probe, so a
+	  WLAN firmware crash recovers WLAN instead of panicking the system.
+	  If disabled, recovery stays off until userspace enables it.
+	  Either way it can be changed at runtime through
+	  /sys/kernel/cnss/recovery.
