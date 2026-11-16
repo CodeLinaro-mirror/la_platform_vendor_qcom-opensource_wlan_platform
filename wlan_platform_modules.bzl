@@ -196,7 +196,7 @@ def _define_modules_for_target_variant(target, variant):
                     "//build/qcom_build_extensions:qtisocrepo_false": [],
             })
 
-        if target == "sun":
+        if target == "sun" or target == "shikra":
             feature_grep_map = [
                 {
                     "pattern": "msm_pcie_dsp_link_control",
@@ -215,19 +215,26 @@ def _define_modules_for_target_variant(target, variant):
                 flag = feature_grep["flag"],
             )
 
-            native.genrule(
-                name = "{}_grep_defines".format(tv),
-                outs = ["grep_defines_{}.h".format(tv)],
-                srcs = select({
+            if target == "sun":
+                grep_srcs = select({
                             "//build/qcom_build_extensions:qtisocrepo_true": [],
                             "//build/qcom_build_extensions:qtisocrepo_false": [
                             "//msm-kernel:include/linux/msm_pcie.h",
                             ],
-                        }),
-                cmd = select({
+                        })
+                grep_cmd_for_target = select({
                             "//build/qcom_build_extensions:qtisocrepo_true": 'touch "$@"',
                             "//build/qcom_build_extensions:qtisocrepo_false": grep_cmd,
-                         }),
+                         })
+            else:
+                grep_srcs = ["//soc-repo:include/linux/msm_pcie.h"]
+                grep_cmd_for_target = grep_cmd
+
+            native.genrule(
+                name = "{}_grep_defines".format(tv),
+                outs = ["grep_defines_{}.h".format(tv)],
+                srcs = grep_srcs,
+                cmd = grep_cmd_for_target,
             )
 
             copts.append("-include")
