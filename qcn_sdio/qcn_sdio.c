@@ -1562,7 +1562,8 @@ int qcn_sdio_probe(struct sdio_func *func, const struct sdio_device_id *id)
 	sdio_ctxt->id = id;
 	sdio_set_drvdata(func, sdio_ctxt);
 
-	sdio_ctxt->qcn_sdio_gpio_irq_wq = create_singlethread_workqueue("qcn_sdio_gpio_irq_wq");
+	sdio_ctxt->qcn_sdio_gpio_irq_wq = alloc_workqueue("qcn_sdio_gpio_irq_wq",
+						WQ_UNBOUND | WQ_HIGHPRI | WQ_MEM_RECLAIM, 1);
 	if (!sdio_ctxt->qcn_sdio_gpio_irq_wq) {
 		qcn_pr_err("Error: SDIO create wq\n");
 		goto err;
