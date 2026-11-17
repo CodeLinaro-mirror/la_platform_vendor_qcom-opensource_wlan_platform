@@ -196,6 +196,7 @@ static ssize_t icnss_sysfs_store(struct kobject *kobj,
 	      priv->device_id == ADRASTEA_DEVICE_ID) ||
 	      priv->device_id == WCN7750_DEVICE_ID ||
 	      priv->device_id == WCN6450_DEVICE_ID ||
+	      priv->device_id == WCN6750_DEVICE_ID ||
 	      priv->device_id == WCN8750_DEVICE_ID)
 		icnss_wpss_unload(priv);
 	return count;
@@ -1312,6 +1313,7 @@ static int icnss_driver_event_server_arrive(struct icnss_priv *priv,
 
 	if (priv->device_id == ADRASTEA_DEVICE_ID ||
 	    priv->device_id == WCN7750_DEVICE_ID ||
+	    priv->device_id == WCN6750_DEVICE_ID ||
 	    priv->device_id == WCN8750_DEVICE_ID) {
 		ret = icnss_hw_power_on(priv);
 		if (ret)
@@ -1393,8 +1395,7 @@ static int icnss_driver_event_server_arrive(struct icnss_priv *priv,
 		}
 	}
 
-	if (priv->device_id == WCN6750_DEVICE_ID ||
-	    priv->device_id == WCN6450_DEVICE_ID) {
+	if (priv->device_id == WCN6450_DEVICE_ID) {
 		ret = icnss_hw_power_on(priv);
 		if (ret)
 			goto fail;
@@ -3281,7 +3282,8 @@ static int icnss_wpss_notifier_nb(struct notifier_block *nb,
 			priv->notif_crashed = false;
 		} else {
 			if (priv->device_id == WCN7750_DEVICE_ID ||
-			    priv->device_id == WCN8750_DEVICE_ID) {
+			    priv->device_id == WCN8750_DEVICE_ID ||
+			    priv->device_id == WCN6750_DEVICE_ID) {
 
 				if (priv->pinctrl_info.wlan_en_gpio) {
 					gpio_val = gpio_get_value(priv->pinctrl_info.wlan_en_gpio);
@@ -3316,6 +3318,7 @@ static int icnss_wpss_notifier_nb(struct notifier_block *nb,
 	if (priv->device_id == ADRASTEA_DEVICE_ID ||
 	    priv->device_id == WCN7750_DEVICE_ID ||
 	    priv->device_id == WCN6450_DEVICE_ID ||
+	    priv->device_id == WCN6750_DEVICE_ID ||
 	    priv->device_id == WCN8750_DEVICE_ID)
 		icnss_update_shutdown_state_to_fw(priv, data);
 
@@ -6962,6 +6965,7 @@ static int icnss_probe(struct platform_device *pdev)
 
 	if (priv->device_id == WCN7750_DEVICE_ID ||
 	    priv->device_id == WCN6450_DEVICE_ID ||
+	    priv->device_id == WCN6750_DEVICE_ID ||
 	    priv->device_id == WCN8750_DEVICE_ID) {
 		icnss_reboot_register_notifier(priv);
 	}
