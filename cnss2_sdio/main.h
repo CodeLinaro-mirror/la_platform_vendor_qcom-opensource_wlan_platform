@@ -484,5 +484,8 @@ bool cnss_is_dual_wlan_enabled(void);
 int cnss_driver_event_post(struct cnss_plat_data *plat_priv,
 			   enum cnss_driver_event_type type,
 			   u32 flags, void *data);
+void cnss2_sdio_thermal_cdev_unregister(struct device *dev, int tcdev_id);
+int cnss2_sdio_get_curr_therm_cdev_state(struct device *dev,
+					 unsigned long *thermal_state, int tcdev_id);
 
 #endif /* _CNSS_MAIN_H */

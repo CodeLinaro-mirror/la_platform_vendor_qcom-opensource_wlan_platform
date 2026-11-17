@@ -3857,14 +3857,14 @@ static void *icnss_create_ramdump_device(struct icnss_priv *priv, const char *de
 	int ret = 0;
 	struct icnss_ramdump_info *ramdump_info;
 
-	ramdump_info = kzalloc(sizeof(*ramdump_info), GFP_KERNEL);
-	if (!ramdump_info)
-		return ERR_PTR(-ENOMEM);
-
 	if (!dev_name) {
 		icnss_pr_err("%s: Invalid device name.\n", __func__);
 		return NULL;
 	}
+
+	ramdump_info = kzalloc(sizeof(*ramdump_info), GFP_KERNEL);
+	if (!ramdump_info)
+		return ERR_PTR(-ENOMEM);
 
 	snprintf(ramdump_info->name, ARRAY_SIZE(ramdump_info->name), "icnss_%s", dev_name);
 
@@ -4117,7 +4117,8 @@ int icnss_thermal_cdev_register(struct device *dev, unsigned long max_state,
 
 		if (!dev_node) {
 			icnss_pr_err("Failed to get cooling device node\n");
-			return -EINVAL;
+			ret = -EINVAL;
+			goto out;
 		}
 	}
 
@@ -4132,17 +4133,26 @@ int icnss_thermal_cdev_register(struct device *dev, unsigned long max_state,
 			ret = PTR_ERR(icnss_tcdev->tcdev);
 			icnss_pr_err("Cooling device register failed: %d, for cdev id %d\n",
 				     ret, icnss_tcdev->tcdev_id);
-		} else {
-			icnss_pr_dbg("Cooling device registered for cdev id %d",
-				     icnss_tcdev->tcdev_id);
-			list_add(&icnss_tcdev->tcdev_list,
-				 &priv->icnss_tcdev_list);
+			of_node_put(dev_node);
+			goto out;
 		}
+
+		icnss_pr_dbg("Cooling device registered for cdev id %d",
+			     icnss_tcdev->tcdev_id);
+		list_add(&icnss_tcdev->tcdev_list,
+			 &priv->icnss_tcdev_list);
 	} else {
 		icnss_pr_dbg("Cooling device registration not supported");
 		ret = -EOPNOTSUPP;
+		of_node_put(dev_node);
+		goto out;
 	}
 
+	of_node_put(dev_node);
+	return 0;
+
+out:
+	kfree(icnss_tcdev);
 	return ret;
 }
 EXPORT_SYMBOL(icnss_thermal_cdev_register);

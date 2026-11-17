@@ -101,6 +101,7 @@ enum cnss_driver_status {
 	CNSS_HANG_EVENT,
 	CNSS_BUS_EVENT,
 	CNSS_SYS_REBOOT,
+	CNSS_UPDATE_DMA_DEV,
 };
 
 enum cnss_bus_event_type {
@@ -392,6 +393,11 @@ extern void cnss_thermal_cdev_unregister(struct device *dev, int tcdev_id);
 extern int cnss_get_curr_therm_cdev_state(struct device *dev,
 					  unsigned long *thermal_state,
 					  int tcdev_id);
+#ifdef CONFIG_SEC_SS_CNSS_FEATURE_SYSFS
+extern int cnss_sysfs_get_pm_info(void);
+extern void cnss_sysfs_update_driver_status(int32_t new_status, void *version, void *softap);
+#endif /*CONFIG_SEC_SS_CNSS_FEATURE_SYSFS*/
+
 extern int cnss_update_time_sync_period(struct device *dev,
 					 uint32_t time_sync_period);
 extern int cnss_reset_time_sync_period(struct device *dev);

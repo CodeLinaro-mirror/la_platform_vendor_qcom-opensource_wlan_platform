@@ -13,7 +13,11 @@
 
 #define MMIO_REG_ACCESS_MEM_TYPE		0xFF
 #define MMIO_REG_RAW_ACCESS_MEM_TYPE		0xFE
+#ifdef CONFIG_SEC_SS_CNSS_FEATURE_SYSFS
+#define DEFAULT_KERNEL_LOG_LEVEL		MAX_LOG
+#else
 #define DEFAULT_KERNEL_LOG_LEVEL		INFO_LOG
+#endif
 #define DEFAULT_IPC_LOG_LEVEL			DEBUG_LOG
 
 enum log_level cnss_kernel_log_level = DEFAULT_KERNEL_LOG_LEVEL;
@@ -340,6 +344,20 @@ static ssize_t cnss_dev_boot_debug_write(struct file *fp,
 			cnss_pr_dbg("Force set cold boot cal done status\n");
 			set_bit(CNSS_COLD_BOOT_CAL_DONE,
 				&plat_priv->driver_state);
+#ifdef SEC_FACTORY_BUILD
+		/* CN 07584019 - Added to Change Gen switch in FTM.
+			it neeed to be used along with pci_configs=1
+		*/
+		} else if (sysfs_streq(cmd, "pcie_gen_1")) {
+			cnss_pr_info("Force set QMI_PCIE_GEN_SPEED_1_V01\n");
+			cnss_set_pcie_gen(pci_priv, QMI_PCIE_GEN_SPEED_1_V01);
+		} else if (sysfs_streq(cmd, "pcie_gen_2")) {
+			cnss_pr_info("Force set QMI_PCIE_GEN_SPEED_2_V01\n");
+			cnss_set_pcie_gen(pci_priv, QMI_PCIE_GEN_SPEED_2_V01);
+		} else if (sysfs_streq(cmd, "pcie_gen_3")) {
+			cnss_pr_info("Force set QMI_PCIE_GEN_SPEED_3_V01\n");
+			cnss_set_pcie_gen(pci_priv, QMI_PCIE_GEN_SPEED_3_V01);
+#endif
 		} else {
 			cnss_pr_err("Device boot debugfs command is invalid\n");
 			ret = -EINVAL;
@@ -1257,6 +1275,14 @@ void cnss_debug_ipc_log_print(void *log_ctx, char *process, const char *fn,
 		case WARNING_LOG:
 			pr_warn("cnss: %pV", &vaf);
 			break;
+#ifdef CONFIG_SEC_SS_CNSS_FEATURE_SYSFS
+		case NOTICE_LOG:
+		case INFO_LOG:
+		case DEBUG_LOG:
+		case DEBUG_HI_LOG:
+			pr_warn("cnss: %pV", &vaf);
+			break;
+#else
 		case NOTICE_LOG:
 			pr_notice("cnss: %pV", &vaf);
 			break;
@@ -1267,6 +1293,7 @@ void cnss_debug_ipc_log_print(void *log_ctx, char *process, const char *fn,
 		case DEBUG_HI_LOG:
 			pr_debug("cnss: %pV", &vaf);
 			break;
+#endif
 		default:
 			break;
 		}
@@ -1341,6 +1368,14 @@ void cnss_debug_ipc_log_print(void *log_ctx, char *process, const char *fn,
 		case WARNING_LOG:
 			pr_warn("cnss: %pV", &vaf);
 			break;
+#ifdef CONFIG_SEC_SS_CNSS_FEATURE_SYSFS
+		case NOTICE_LOG:
+		case INFO_LOG:
+		case DEBUG_LOG:
+		case DEBUG_HI_LOG:
+			pr_warn("cnss: %pV", &vaf);
+			break;
+#else
 		case NOTICE_LOG:
 			pr_notice("cnss: %pV", &vaf);
 			break;
@@ -1351,6 +1386,7 @@ void cnss_debug_ipc_log_print(void *log_ctx, char *process, const char *fn,
 		case DEBUG_HI_LOG:
 			pr_debug("cnss: %pV", &vaf);
 			break;
+#endif
 		default:
 			break;
 		}
