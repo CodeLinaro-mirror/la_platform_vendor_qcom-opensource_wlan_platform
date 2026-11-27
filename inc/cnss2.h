@@ -9,6 +9,14 @@
 
 #include <linux/pci.h>
 #include "cnss_utils.h"
+#ifdef CONFIG_SDIO_QCN
+#include <linux/mmc/sdio_func.h>
+#ifdef CONFIG_CNSS_OUT_OF_TREE
+#include "qcn_sdio_al.h"
+#else
+#include <linux/qcn_sdio_al.h>
+#endif
+#endif
 
 #define CNSS_MAX_FILE_NAME		20
 #define CNSS_MAX_TIMESTAMP_LEN		32
@@ -93,6 +101,7 @@ enum cnss_driver_status {
 	CNSS_HANG_EVENT,
 	CNSS_BUS_EVENT,
 	CNSS_SYS_REBOOT,
+	CNSS_UPDATE_DMA_DEV,
 };
 
 enum cnss_bus_event_type {
@@ -125,6 +134,28 @@ struct cnss_uevent_data {
 	enum cnss_driver_status status;
 	void *data;
 };
+
+#ifdef CONFIG_SDIO_QCN
+struct cnss_sdio_wlan_driver {
+	const char *name;
+	const struct sdio_device_id *id_table;
+	int (*probe)(struct sdio_func *, const struct sdio_device_id *);
+	void (*remove)(struct sdio_func *);
+	int (*reinit)(struct sdio_func *, const struct sdio_device_id *);
+	void (*shutdown)(struct sdio_func *);
+	void (*crash_shutdown)(struct sdio_func *);
+	int (*suspend)(struct device *);
+	int (*resume)(struct device *);
+	int (*runtime_suspend)(struct device *);
+	int (*runtime_resume)(struct device *);
+	void (*update_status)(struct sdio_func *, enum cnss_driver_status status);
+	int  (*update_event)(struct sdio_func *, struct cnss_uevent_data *uevent);
+	int (*idle_shutdown)(struct sdio_func *);
+	int (*idle_restart)(struct sdio_func *);
+	int (*set_therm_cdev_state)(struct sdio_func *sdio_func,
+				    unsigned long thermal_state, int tcdev_id);
+};
+#endif
 
 struct cnss_wlan_driver {
 	char *name;
@@ -228,6 +259,7 @@ enum cnss_recovery_reason {
 	CNSS_REASON_TIMEOUT,
 	CNSS_REASON_FW_ASSERTION_FAIL,
 	CNSS_REASON_FATAL_ERROR,
+	CNSS_REASON_USER_RECOVERY_NO_DUMP,
 };
 
 enum cnss_fw_caps {
@@ -258,6 +290,7 @@ extern int cnss_pci_prevent_l1(struct device *dev);
 extern void cnss_pci_allow_l1(struct device *dev);
 extern int cnss_pci_link_down(struct device *dev);
 extern int cnss_pci_is_device_down(struct device *dev);
+extern int cnss_pci_check_device_down(struct device *dev);
 extern void cnss_schedule_recovery(struct device *dev,
 				   enum cnss_recovery_reason reason);
 extern int cnss_self_recovery(struct device *dev,
@@ -284,6 +317,7 @@ extern int cnss_get_soc_info(struct device *dev, struct cnss_soc_info *info);
 extern int cnss_request_bus_bandwidth(struct device *dev, int bandwidth);
 extern int cnss_power_up(struct device *dev);
 extern int cnss_power_down(struct device *dev);
+extern int cnss_set_bmps(struct device *dev, bool disable);
 extern int cnss_idle_restart(struct device *dev);
 extern int cnss_idle_shutdown(struct device *dev);
 extern void cnss_request_pm_qos(struct device *dev, u32 qos_val);
@@ -342,6 +376,7 @@ extern int cnss_get_pci_slot(struct device *dev);
 extern int cnss_pci_get_reg_dump(struct device *dev, uint8_t *buffer,
 				 uint32_t len);
 extern struct kobject *cnss_get_wifi_kobj(struct device *dev);
+extern bool cnss_get_recovery_enabled(void);
 extern int cnss_send_buffer_to_afcmem(struct device *dev, const uint8_t *afcdb,
 				      uint32_t len, uint8_t slotid);
 extern int cnss_reset_afcmem(struct device *dev, uint8_t slotid);
@@ -361,6 +396,11 @@ extern void cnss_thermal_cdev_unregister(struct device *dev, int tcdev_id);
 extern int cnss_get_curr_therm_cdev_state(struct device *dev,
 					  unsigned long *thermal_state,
 					  int tcdev_id);
+#ifdef CONFIG_SEC_SS_CNSS_FEATURE_SYSFS
+extern int cnss_sysfs_get_pm_info(void);
+extern void cnss_sysfs_update_driver_status(int32_t new_status, void *version, void *softap);
+#endif /*CONFIG_SEC_SS_CNSS_FEATURE_SYSFS*/
+
 extern int cnss_update_time_sync_period(struct device *dev,
 					 uint32_t time_sync_period);
 extern int cnss_reset_time_sync_period(struct device *dev);
@@ -376,4 +416,90 @@ extern int cnss_set_cxpc(struct device *dev, enum cxpc_status arg);
 extern int cnss_pci_get_iova_info(struct device *dev, u64 *addr, u64 *size);
 extern int cnss_set_vendor_wonder_priv_data(const void *priv_data);
 extern bool cnss_get_napi_ipi_redirect_enabled(struct device *dev);
+
+#ifdef CONFIG_SDIO_QCN
+extern int cnss_sdio_wlan_register_driver(struct cnss_sdio_wlan_driver *driver_ops);
+extern void cnss_sdio_wlan_unregister_driver(struct cnss_sdio_wlan_driver *driver_ops);
+extern struct sdio_al_client_handle *cnss_sdio_wlan_get_sdio_al_client_handle(
+						       struct sdio_func *func);
+extern struct sdio_al_channel_handle *cnss_sdio_wlan_register_sdio_al_channel(
+				    struct sdio_al_channel_data *channel_data);
+extern void cnss_sdio_wlan_unregister_sdio_al_channel(
+	     struct sdio_al_channel_handle *ch_handle);
+extern int cnss_sdio_wlan_enable_subsys(void);
+extern int cnss_sdio_wlan_disable_subsys(void);
+extern int cnss_sdio_wlan_time_sync(void);
+extern void cnss_fw_ready_ind_event(struct device *dev);
+extern int cnss_sdio_get_soc_info(struct cnss_soc_info *soc_info);
+extern u64 cnss_get_tsf_irq_ts(struct device *dev);
+extern int cnss2_sdio_force_fw_assert(struct device *dev);
+extern int cnss_wlan_gpio_register(void);
+extern int cnss_wlan_gpio_deregister(void);
+extern int cnss2_sdio_thermal_cdev_register(struct device *dev,
+					unsigned long max_state, int mon_id);
+#else
+static inline int cnss_sdio_wlan_register_driver(void *driver_ops)
+{
+	return 0;
+}
+
+static inline void cnss_sdio_wlan_unregister_driver(void *driver_ops)
+{
+}
+
+static inline void *cnss_sdio_wlan_get_sdio_al_client_handle(void *func)
+{
+	return NULL;
+}
+
+static inline void *cnss_sdio_wlan_register_sdio_al_channel(void *channel_data)
+{
+	return NULL;
+}
+
+static inline void cnss_sdio_wlan_unregister_sdio_al_channel(void *ch_handle)
+{
+}
+
+static inline int cnss_sdio_wlan_time_sync(void)
+{
+	return 0;
+}
+
+static inline void cnss_fw_ready_ind_event(struct device *dev)
+{
+}
+
+static inline u64 cnss_get_tsf_irq_ts(struct device *dev)
+{
+	return 0;
+}
+
+static inline int cnss_sdio_get_soc_info(struct cnss_soc_info *soc_info)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int cnss2_sdio_force_fw_assert(struct device *dev)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int cnss_wlan_gpio_register(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int cnss_wlan_gpio_deregister(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int cnss2_sdio_thermal_cdev_register(struct device *dev,
+					unsigned long max_state, int mon_id)
+{
+	return -EOPNOTSUPP;
+}
+#endif /* CONFIG_SDIO_QCN */
+
 #endif /* _NET_CNSS2_H */
