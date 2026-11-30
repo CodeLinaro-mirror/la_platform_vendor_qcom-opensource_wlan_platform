@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2026 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/clk.h>
@@ -22,6 +22,7 @@
 #include "debug.h"
 #include "bus.h"
 #include <linux/soc/qcom/qcom_aoss.h>
+#include "pci_platform.h"
 
 #if IS_ENABLED(CONFIG_ARCH_QCOM)
 static struct cnss_vreg_cfg cnss_vreg_list[] = {
@@ -104,7 +105,7 @@ static struct cnss_clk_cfg cnss_clk_list[] = {
 #define CNSS_IR_DROP_SLEEP_DEFAULT 10
 #define CNSS_IR_DROP_SLEEP (plat_priv->sleep_voltage_drop_adjustment)
 #define VREG_NOTFOUND 1
-#define AON_REG_SLEEP_VOLTAGE 780
+#define AON_REG_SLEEP_VOLTAGE 800
 
 /**
  * enum cnss_aop_vreg_param: Voltage regulator TCS param
@@ -960,12 +961,13 @@ int cnss_get_pinctrl(struct cnss_plat_data *plat_priv)
 		cnss_pr_dbg("Switch control GPIO: %d\n",
 			    pinctrl_info->sw_ctrl_gpio);
 
-		/* Hold reference while in use to ensure GPIO resource
-		 * is not freed by GPIO driver.
+		/* SW_CTRL is shared by WLAN and BT. Keep a managed reference for
+		 * safe GPIO reads without claiming exclusive ownership.
 		 */
 		if (IS_ERR_OR_NULL(devm_gpiod_get_optional(dev,
 							   SW_CTRL_GPIO_CON_ID,
-							   GPIOD_IN))) {
+							   GPIOD_IN |
+							   GPIOD_FLAGS_BIT_NONEXCLUSIVE))) {
 			cnss_pr_dbg("Failed to get sw_ctrl GPIO reference\n");
 			pinctrl_info->sw_ctrl_gpio = -EINVAL;
 		}
@@ -980,9 +982,11 @@ int cnss_get_pinctrl(struct cnss_plat_data *plat_priv)
 		} else {
 			ret = pinctrl_select_state(pinctrl_info->pinctrl,
 						   pinctrl_info->sw_ctrl);
-			if (ret)
+			if (ret) {
 				cnss_pr_err("Failed to select sw_ctrl state, err = %d\n",
 					    ret);
+				goto out;
+			}
 		}
 	} else {
 		pinctrl_info->sw_ctrl_gpio = -EINVAL;
@@ -995,12 +999,13 @@ int cnss_get_pinctrl(struct cnss_plat_data *plat_priv)
 		cnss_pr_dbg("WLAN Switch control GPIO: %d\n",
 			    pinctrl_info->wlan_sw_ctrl_gpio);
 
-		/* Hold reference while in use to ensure GPIO resource
-		 * is not freed by GPIO driver.
+		/* WLAN_SW_CTRL is shared by WLAN consumers. Keep a managed
+		 * reference for safe GPIO reads without claiming exclusive ownership.
 		 */
 		if (IS_ERR_OR_NULL(devm_gpiod_get_optional(dev,
 							   WLAN_SW_CTRL_GPIO_CON_ID,
-							   GPIOD_IN))) {
+							   GPIOD_IN |
+							   GPIOD_FLAGS_BIT_NONEXCLUSIVE))) {
 			cnss_pr_dbg("Failed to get wlan_sw_ctrl GPIO reference\n");
 			pinctrl_info->wlan_sw_ctrl_gpio = -EINVAL;
 		}
@@ -1016,9 +1021,11 @@ int cnss_get_pinctrl(struct cnss_plat_data *plat_priv)
 
 			ret = pinctrl_select_state(pinctrl_info->pinctrl,
 						   pinctrl_info->sw_ctrl_wl_cx);
-			if (ret)
+			if (ret) {
 				cnss_pr_err("Failed to select sw_ctrl_wl_cx state, err = %d\n",
 					    ret);
+				goto out;
+			}
 		}
 	} else {
 		pinctrl_info->wlan_sw_ctrl_gpio = -EINVAL;
@@ -1108,8 +1115,8 @@ retry_gpio_req:
 	gpio_free(xo_clk_gpio);
 }
 
-static int cnss_select_pinctrl_state(struct cnss_plat_data *plat_priv,
-				     bool state)
+int cnss_select_pinctrl_state(struct cnss_plat_data *plat_priv,
+			      bool state)
 {
 	int ret = 0;
 	struct cnss_pinctrl_info *pinctrl_info;
@@ -1211,7 +1218,7 @@ out:
  *
  * Return: Status of pinctrl select operation. 0 - Success.
  */
-static int cnss_select_pinctrl_enable(struct cnss_plat_data *plat_priv)
+int cnss_select_pinctrl_enable(struct cnss_plat_data *plat_priv)
 {
 	int ret = 0, bt_en_gpio = plat_priv->pinctrl_info.bt_en_gpio;
 	u8 wlan_en_state = 0;
@@ -1470,7 +1477,7 @@ static int
 cnss_power_on_device_host(struct cnss_plat_data *plat_priv, bool reset)
 {
 	int ret = 0;
-
+	int dsp_link_status = -1;
 	if (plat_priv->device_id == FIG_DEVICE_ID) {
 		ret = cnss_set_cx_mode(plat_priv, CX_LEGACY);
 		if (ret < 0) {
@@ -1485,6 +1492,11 @@ cnss_power_on_device_host(struct cnss_plat_data *plat_priv, bool reset)
 			goto out;
 		}
 	}
+
+	/* For PCIe switch platform, disable DSP downstream link before power
+	 * on/off wlan device to avoid uncorrectable AER erro on DSP side.
+	 */
+	cnss_bus_dsp_link_control(plat_priv, false);
 
 	ret = cnss_vreg_on_type(plat_priv, CNSS_VREG_PRIM);
 	if (ret) {
@@ -1528,6 +1540,17 @@ cnss_power_on_device_host(struct cnss_plat_data *plat_priv, bool reset)
 	if (ret) {
 		cnss_pr_err("Failed to select pinctrl state, err = %d\n", ret);
 		goto clk_off;
+	}
+
+	/* For PCIe switch platform, wait for link train of DSP<->WLAN complete
+	 */
+	dsp_link_status = cnss_bus_get_dsp_link_status(plat_priv);
+	if (dsp_link_status == PCI_DSP_LINK_DISABLE) {
+		ret = cnss_bus_dsp_link_enable(plat_priv);
+		if (ret) {
+			cnss_pr_err("Failed to enable bus dsp link, err = %d\n", ret);
+			goto clk_off;
+		}
 	}
 
 	return 0;
@@ -1681,6 +1704,7 @@ void cnss_power_off_device(struct cnss_plat_data *plat_priv)
 		return;
 	}
 
+	cnss_bus_dsp_link_control(plat_priv, false);
 	set_bit(CNSS_POWER_OFF, &plat_priv->driver_state);
 	cnss_pr_dbg("Device_id: 0x%lx\n", plat_priv->device_id);
 	cnss_bus_shutdown_cleanup(plat_priv);

@@ -32,6 +32,12 @@ ifeq ($(CONFIG_WCNSS_MEM_PRE_ALLOC),m)
 KBUILD_CPPFLAGS += -DCONFIG_WCNSS_MEM_PRE_ALLOC
 endif
 
+# CONFIG_WCNSS_SKB_PRE_ALLOC should never be "y" here since it
+# can be only compiled as a module from out-of-kernel-tree source.
+ifeq ($(CONFIG_WCNSS_SKB_PRE_ALLOC),m)
+KBUILD_CPPFLAGS += -DCONFIG_WCNSS_SKB_PRE_ALLOC
+endif
+
 ifeq ($(CONFIG_NOT_SET_PCI_DSTATE),y)
 KBUILD_CPPFLAGS += -DCONFIG_NOT_SET_PCI_DSTATE
 endif
@@ -116,8 +122,33 @@ ifeq ($(CONFIG_CNSS_SHUTDOWN_CALLBACK),y)
 KBUILD_CPPFLAGS += -DCONFIG_CNSS_SHUTDOWN_CALLBACK
 endif
 
+found = $(shell if grep -qF "int msm_pcie_dsp_link_control" $(srctree)/include/linux/msm_pcie.h; then echo "yes" ;else echo "no" ;fi;)
+ifeq ($(findstring yes, $(found)), yes)
+KBUILD_CPPFLAGS += -DCONFIG_PCIE_SWITCH_SUPPORT
+endif
+
+found = $(shell if grep -qF "int msm_pcie_retrain_port_link" $(srctree)/include/linux/msm_pcie.h; then echo "yes" ;else echo "no" ;fi;)
+ifeq ($(findstring yes, $(found)), yes)
+KBUILD_CPPFLAGS += -DCONFIG_PCIE_SWITCH_RETRAIN_LINK_SUPPORT
+endif
+
+ifdef CONFIG_CNSS_QUIRKS_DEFAULT
+KBUILD_CPPFLAGS += -DCONFIG_CNSS_QUIRKS_DEFAULT=$(CONFIG_CNSS_QUIRKS_DEFAULT)
+endif
+
+ifeq ($(CONFIG_CNSS_IO_COHERENCY),y)
+KBUILD_CPPFLAGS += -DCONFIG_CNSS_IO_COHERENCY
+endif
+
+ifeq ($(CONFIG_CNSS2_DIRECT_CX),y)
+KBUILD_CPPFLAGS += -DCONFIG_CNSS2_DIRECT_CX
+endif
+
 obj-$(CONFIG_CNSS2) += cnss2/
 obj-$(CONFIG_ICNSS2) += icnss2/
 obj-$(CONFIG_CNSS_GENL) += cnss_genl/
 obj-$(CONFIG_WCNSS_MEM_PRE_ALLOC) += cnss_prealloc/
 obj-y += cnss_utils/
+obj-$(CONFIG_CNSS2_SDIO) += cnss2_sdio/
+obj-$(CONFIG_SDIO_QCN) += qcn_sdio/
+obj-$(CONFIG_SDIO_QCN) += qti_sdio_client/
