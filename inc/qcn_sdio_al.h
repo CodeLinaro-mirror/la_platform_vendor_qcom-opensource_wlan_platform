@@ -321,4 +321,11 @@ int qcn_sdio_card_state(bool enable);
 int qcn_sdio_card_claim(void);
 void qcn_sdio_card_release(void);
 void qcn_sw_mode_reset(void);
+void qcn_sdio_dump_debug_info(void);
+
+int qti_client_open(int id, void *ops);
+int qti_client_close(int id);
+int qti_client_read(int id, char *buf, size_t count);
+int qti_client_write(int id, char *buf, size_t count);
+
 #endif /* _QCN_SDIO_AL_ */

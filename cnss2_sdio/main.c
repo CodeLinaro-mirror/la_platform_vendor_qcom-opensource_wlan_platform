@@ -154,11 +154,6 @@ static char *qcc_subsys_event_to_str(enum qcc_subsys_event event)
 	}
 };
 
-bool cnss_check_driver_loading_allowed(void)
-{
-	return cnss_allow_driver_loading;
-}
-
 static void cnss_set_plat_priv(struct platform_device *plat_dev,
 			       struct cnss_plat_data *plat_priv)
 {
@@ -344,7 +339,7 @@ static int cnss_power_down_hdlr(struct cnss_plat_data *plat_priv)
 	return ret;
 }
 
-void cnss2_sdio_update_status(struct cnss_sdio_data *sdio_data)
+static void cnss2_sdio_update_status(struct cnss_sdio_data *sdio_data)
 {
 	if (sdio_data && sdio_data->ops &&
 			sdio_data->ops->update_status &&
@@ -359,7 +354,7 @@ void cnss2_sdio_update_status(struct cnss_sdio_data *sdio_data)
 	}
 }
 
-int cnss2_sdio_driver_shutdown(void)
+static int cnss2_sdio_driver_shutdown(void)
 {
 	struct cnss_plat_data *plat_data = cnss_bus_dev_to_plat_priv(NULL);
 	struct cnss_sdio_data *sdio_data = plat_data->bus_priv;
@@ -383,7 +378,7 @@ int cnss2_sdio_driver_shutdown(void)
 	return ret;
 }
 
-void cnss2_sdio_start_dump_collection(void)
+static void cnss2_sdio_start_dump_collection(void)
 {
 	/*card release and claim is required to read the
 	SW mode state in meta info before dump collection
@@ -398,7 +393,7 @@ void cnss2_sdio_start_dump_collection(void)
 	qcn_sdio_card_claim();
 }
 
-int cnss2_sdio_wlan_shutdown(void)
+static int cnss2_sdio_wlan_shutdown(void)
 {
 	struct cnss_plat_data *plat_data = cnss_bus_dev_to_plat_priv(NULL);
 	int ret = 0;
@@ -923,6 +918,10 @@ static int cnss_smc_them_notifier_nb(struct notifier_block *nb,
 		break;
 
 	case QCOM_SMC_BEFORE_SHUTDOWN:
+		if (!plat_data) {
+			cnss_pr_err("plat_data is NULL, ignore SMC shutdown\n");
+			return 0;
+		}
 		if (test_bit(CNSS_POWER_OFF, &plat_data->driver_state)) {
 			cnss_pr_info("Ignore SMC shutdown, driver state 0x%x",
 				      plat_data->driver_state);
@@ -1349,7 +1348,7 @@ void cnss2_sdio_thermal_cdev_unregister(struct device *dev, int tcdev_id)
 EXPORT_SYMBOL(cnss2_sdio_thermal_cdev_unregister);
 
 int cnss2_sdio_get_curr_therm_cdev_state(struct device *dev,
-				unsigned long *thermal_state, int tcdev_id)
+					 unsigned long *thermal_state, int tcdev_id)
 {
 	struct cnss_plat_data *priv = cnss_get_plat_priv(NULL);
 	struct cnss_thermal_cdev *cnss_tcdev = NULL;

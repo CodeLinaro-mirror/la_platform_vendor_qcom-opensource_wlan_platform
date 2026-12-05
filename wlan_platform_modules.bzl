@@ -10,8 +10,8 @@ _default_module_enablement_list = [
     "wlan_firmware_service",
 ]
 
-_cnss2_enabled_target = ["seraph", "niobe", "pineapple", "sun", "x1e80100", "canoe", "hamoa", "hamoa_la", "sdxkova", "autogvm", "autoghgvm", "lahaina", "parrot", "art", "art16k", "sa510m", "sa510m.1g", "glymur", "waipio"]
-_icnss2_enabled_target = ["blair", "pineapple", "monaco", "pitti", "parrot", "sun", "canoe", "lahaina", "chora", "art", "art16k", "alor-le", "bengal", "malabar", "shikra", "pebble-le", "waipio"]
+_cnss2_enabled_target = ["seraph", "niobe", "pineapple", "sun", "x1e80100", "canoe", "hamoa", "hamoa_la", "sdxkova", "autogvm", "autoghgvm", "lahaina", "parrot", "art", "art16k", "sa510m", "sa510m.1g", "glymur", "waipio", "honu", "honu16k"]
+_icnss2_enabled_target = ["blair", "pineapple", "monaco", "pitti", "parrot", "sun", "canoe", "lahaina", "chora", "art", "art16k", "alor-le", "bengal", "malabar", "shikra", "pebble-le", "waipio", "honu", "honu16k"]
 _cnss2_sdio_enabled_target = ["vienna", "vienna-le"]
 
 def matching_la_variant(target_16k):
@@ -104,6 +104,7 @@ def _define_platform_config_rule(module, target, variant):
 
 def _define_modules_for_target_variant(target, variant):
     tv = "{}_{}".format(target, variant)
+    copts = []
 
     if target != "sa510m" and target != "sa510m.1g":
         kernel_build = select({
@@ -161,7 +162,7 @@ def _define_modules_for_target_variant(target, variant):
         else:
             deps += [ kernel_header ]
 
-        if target != "autogvm" and target != "x1e80100" and target != "sdxkova" and target != "art" and target != "art16k" and target != "sa510m" and target != "sa510m.1g" and target != "waipio":
+        if target != "autogvm" and target != "x1e80100" and target != "sdxkova" and target != "art" and target != "art16k" and target != "sa510m" and target != "sa510m.1g" and target != "waipio" and target != "honu" and target != "honu16k":
             deps += select({
                   "//build/qcom_build_extensions:qtisocrepo_true": [
                     "//vendor/qcom/opensource/securemsm-kernel:{}_smcinvoke_dlkm".format(tv),
@@ -194,6 +195,47 @@ def _define_modules_for_target_variant(target, variant):
                 ],
                     "//build/qcom_build_extensions:qtisocrepo_false": [],
             })
+
+        if target == "sun":
+            feature_grep_map = [
+                {
+                    "pattern": "msm_pcie_dsp_link_control",
+                    "flag": "CONFIG_PCIE_SWITCH_SUPPORT",
+                },
+            ]
+
+            grep_cmd = 'touch "$@"\n'
+            for feature_grep in feature_grep_map:
+                grep_cmd += """
+                    if grep -qF "{pattern}" $(SRCS); then
+                        echo "#define {flag} (1)" >> "$@"
+                    fi
+            """.format(
+                pattern = feature_grep["pattern"],
+                flag = feature_grep["flag"],
+            )
+
+            native.genrule(
+                name = "{}_grep_defines".format(tv),
+                outs = ["grep_defines_{}.h".format(tv)],
+                srcs = select({
+                            "//build/qcom_build_extensions:qtisocrepo_true": [],
+                            "//build/qcom_build_extensions:qtisocrepo_false": [
+                            "//msm-kernel:include/linux/msm_pcie.h",
+                            ],
+                        }),
+                cmd = select({
+                            "//build/qcom_build_extensions:qtisocrepo_true": 'touch "$@"',
+                            "//build/qcom_build_extensions:qtisocrepo_false": grep_cmd,
+                         }),
+            )
+
+            copts.append("-include")
+            copts.append("$(location :{}_grep_defines)".format(tv))
+            grep_defines_src = [":{}_grep_defines".format(tv)]
+        else:
+            grep_defines_src = []
+
         ddk_module(
             name = "{}_cnss2".format(tv),
             srcs = native.glob([
@@ -206,7 +248,7 @@ def _define_modules_for_target_variant(target, variant):
                 "cnss2/genl.c",
                 "cnss2/*.h",
                 "cnss_utils/*.h",
-            ]),
+            ]) + grep_defines_src,
             includes = ["cnss", "cnss_utils"],
             kconfig = "cnss2/Kconfig",
             defconfig = defconfig,
@@ -228,6 +270,7 @@ def _define_modules_for_target_variant(target, variant):
                     ],
                 },
             },
+            copts = copts,
             out = "cnss2.ko",
             kernel_build = kernel_build,
             deps = deps,
@@ -445,7 +488,7 @@ def _define_modules_for_target_variant(target, variant):
     else:
         cnss_utils_dep_list += [ kernel_header ]
 
-    if target == "sun" or target == "canoe" or target == "art" or target == "chora" or target == "art16k":
+    if target == "sun" or target == "canoe" or target == "art" or target == "chora" or target == "art16k" or target == "honu" or target == "honu16k":
         cnss_utils_dep_list = cnss_utils_dep_list + ["//vendor/qcom/opensource/data-kernel/drivers/smem-mailbox:{}_smem_mailbox".format(tv),]
 
     if target == "sdxkova":
