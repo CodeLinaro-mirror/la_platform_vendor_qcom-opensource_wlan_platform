@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #ifndef _CNSS_MAIN_H
@@ -50,6 +50,9 @@
 #if IS_ENABLED(CONFIG_MSM_SUBSYSTEM_RESTART)
 #include <soc/qcom/subsystem_notif.h>
 #include <soc/qcom/subsystem_restart.h>
+#endif
+#if defined(CONFIG_HDM)
+#include <linux/hdm.h>
 #endif
 #include <linux/iommu.h>
 #include "qmi.h"
@@ -155,6 +158,11 @@ struct cnss_vreg_info {
 
 enum cnss_vreg_type {
 	CNSS_VREG_PRIM,
+};
+
+enum cnss_pci_switch_type {
+	PCIE_DIRECT_ATTACH = 0,
+	PCIE_SWITCH_NTN3,
 };
 
 struct cnss_clk_cfg {
@@ -414,6 +422,7 @@ enum cnss_driver_state {
 	CNSS_POWERING_ON,
 	CNSS_SEC_DOWNLOAD,
 	CNSS_RADIO_OFF,
+	CNSS_RECOVERY_NO_DUMP,
 };
 
 struct cnss_recovery_data {
@@ -457,6 +466,9 @@ enum cnss_debug_quirks {
 	PREVENT_PCI_LINK_RESUME,
 	CNSS_INTERNAL_RESUME,
 	DISABLE_CALDB_RDDM_REUSE,
+	NO_TME_PATCH,
+	NO_TME_OPT_FILES,
+	NO_SKU_LICENSE,
 	QUIRK_MAX_VALUE
 };
 
@@ -654,6 +666,9 @@ struct cnss_plat_data {
 	u64 wlan_on_time_usec;
 	u64 wlan_off_time_usec;
 	void *bus_priv;
+#ifdef CONFIG_CNSS_IO_COHERENCY
+	bool io_coherent_enabled;
+#endif
 	enum cnss_dev_bus_type bus_type;
 	struct list_head vreg_list;
 	struct list_head clk_list;
@@ -686,6 +701,7 @@ struct cnss_plat_data {
 	struct list_head cnss_tcdev_list;
 	struct mutex tcdev_lock; /* mutex for cooling devices list access */
 	spinlock_t event_lock; /* spinlock for driver work event handling */
+	spinlock_t recovery_lock; /* serialize recovery scheduling decisions */
 	struct work_struct event_work;
 	struct workqueue_struct *event_wq;
 	struct work_struct recovery_work;
@@ -784,6 +800,10 @@ struct cnss_plat_data {
 	u64 feature_list;
 	u32 dt_type;
 	struct kobject *wifi_kobj;
+#ifdef CONFIG_SEC_SS_CNSS_FEATURE_SYSFS
+	u8 dump_mode;
+	struct completion macloader_done;
+#endif /* CONFIG_SEC_SS_CNSS_FEATURE_SYSFS */
 	u16 hang_event_data_len;
 	u32 hang_data_addr_offset;
 	/* bitmap to detect FEM combination */
@@ -840,6 +860,7 @@ struct cnss_plat_data {
 	u32 sleep_voltage_drop_adjustment;
 	enum cnss_power_ctrl_mode pwr_ctrl_mode;
 	u32 bdf_dnld_fail_count;
+	u32 pcie_switch_type;
 };
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0))
@@ -953,6 +974,7 @@ void cnss_aop_interface_deinit(struct cnss_plat_data *plat_priv);
 int cnss_aop_pdc_reconfig(struct cnss_plat_data *plat_priv);
 int cnss_aop_send_msg(struct cnss_plat_data *plat_priv, char *msg);
 void cnss_power_misc_params_init(struct cnss_plat_data *plat_priv);
+void cnss_pci_of_switch_type_init(struct cnss_plat_data *plat_priv);
 int cnss_aop_ol_cpr_cfg_setup(struct cnss_plat_data *plat_priv,
 			      struct wlfw_pmu_cfg_v01 *fw_pmu_cfg);
 int cnss_ol_cpr_cfg_ext_setup(struct cnss_plat_data *plat_priv,
@@ -1028,4 +1050,6 @@ static inline int cnss_timer_delete_sync(struct timer_list *timer)
 #endif
 
 void cnss_power_ctrl_mode_init(struct cnss_plat_data *plat_priv);
+int cnss_select_pinctrl_enable(struct cnss_plat_data *plat_priv);
+int cnss_select_pinctrl_state(struct cnss_plat_data *plat_priv, bool state);
 #endif /* _CNSS_MAIN_H */

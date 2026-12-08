@@ -266,7 +266,8 @@ static void cnss_wlfw_host_cap_parse_mlo(struct cnss_plat_data *plat_priv,
 	if (plat_priv->device_id == KIWI_DEVICE_ID ||
 	    plat_priv->device_id == MANGO_DEVICE_ID ||
 	    plat_priv->device_id == PEACH_DEVICE_ID ||
-	    plat_priv->device_id == FIG_DEVICE_ID) {
+	    plat_priv->device_id == FIG_DEVICE_ID ||
+	    plat_priv->device_id == PLUM_DEVICE_ID) {
 		req->mlo_capable_valid = 1;
 		req->mlo_capable = 1;
 		req->mlo_chip_id_valid = 1;
@@ -653,6 +654,43 @@ out:
 	return ret;
 }
 
+int cnss_wlfw_bmps_ctrl_send_sync(struct cnss_plat_data *plat_priv,
+				  bool disable)
+{
+	struct wlfw_bmps_ctrl_req_msg_v01 *req;
+	struct wlfw_bmps_ctrl_resp_msg_v01 *resp;
+	int ret;
+
+	cnss_pr_dbg("Sending BMPS ctrl: disable=%d, state: 0x%lx\n",
+		    disable, plat_priv->driver_state);
+
+	req = kzalloc(sizeof(*req), GFP_KERNEL);
+	if (!req)
+		return -ENOMEM;
+
+	resp = kzalloc(sizeof(*resp), GFP_KERNEL);
+	if (!resp) {
+		kfree(req);
+		return -ENOMEM;
+	}
+
+	req->bmps_state = disable ? QMI_WLFW_BMPS_DISABLE_V01 :
+				    QMI_WLFW_BMPS_ENABLE_V01;
+
+	ret = qmi_send_wait(&plat_priv->qmi_wlfw, req, resp,
+			    wlfw_bmps_ctrl_req_msg_v01_ei,
+			    wlfw_bmps_ctrl_resp_msg_v01_ei,
+			    QMI_WLFW_BMPS_CTRL_REQ_V01,
+			    WLFW_BMPS_CTRL_REQ_MSG_V01_MAX_MSG_LEN,
+			    QMI_WLFW_TIMEOUT_MS);
+	if (ret < 0)
+		cnss_pr_err("Failed to send BMPS ctrl req, err: %d\n", ret);
+
+	kfree(resp);
+	kfree(req);
+	return ret;
+}
+
 int cnss_wlfw_tgt_cap_send_sync(struct cnss_plat_data *plat_priv)
 {
 	struct wlfw_cap_req_msg_v01 *req;
@@ -879,6 +917,45 @@ static char *cnss_bdf_type_to_str(enum cnss_bdf_type bdf_type)
 	}
 }
 
+#ifdef CONFIG_SEC_SS_CNSS_FEATURE_SYSFS
+extern int ant_from_macloader;
+
+static void cnss_add_ss_naming_rule(struct cnss_plat_data *plat_priv,
+		char *filename)
+{
+	char ant[3];
+	const char *postfix = "";
+	int len = 0;
+
+	cnss_pr_err("ant_from_macloader %d\n", ant_from_macloader);
+	/*
+	   ant_from_macloader
+		1: chain 1 enabled & chain2 disabled bdf
+		2: chain 1 disabled & chain2 enabled bdf
+		10: GTX disabled bdf
+	 */
+	if (ant_from_macloader == 1 || ant_from_macloader == 2
+			|| ant_from_macloader == 10) {
+		snprintf(ant, 3, "%d", ant_from_macloader);
+		strlcat(filename, ant, MAX_FIRMWARE_NAME_LEN);
+	}
+
+	// attach postfix if it's defined in dtsi
+	of_property_read_string(plat_priv->plat_dev->dev.of_node,
+			"qcom,bdf-postfix-name", &postfix);
+	len = strlen(postfix);
+
+	if (len == 0)
+		cnss_pr_dbg("Failed to get qcom,bdf-postfix-name\n");
+	else if (len + strlen(filename) > MAX_FIRMWARE_NAME_LEN)
+		cnss_pr_err("Over MAX_FIRMWARE_NAME_LEN\n");
+	else
+		strlcat(filename, postfix, MAX_FIRMWARE_NAME_LEN);
+
+	return;
+}
+#endif /* CONFIG_SEC_SS_CNSS_FEATURE_SYSFS */
+
 static int cnss_get_bdf_file_name(struct cnss_plat_data *plat_priv,
 				  u32 bdf_type, char *filename,
 				  u32 filename_len)
@@ -916,6 +993,9 @@ static int cnss_get_bdf_file_name(struct cnss_plat_data *plat_priv,
 				 plat_priv->board_info.board_id >> 8 & 0xFF,
 				 plat_priv->board_info.board_id & 0xFF);
 		}
+#ifdef CONFIG_SEC_SS_CNSS_FEATURE_SYSFS
+		cnss_add_ss_naming_rule(plat_priv, filename_tmp);
+#endif /* CONFIG_SEC_SS_CNSS_FEATURE_SYSFS */
 		break;
 	case CNSS_BDF_BIN:
 		if (plat_priv->board_info.board_id == 0xFF) {
@@ -1329,7 +1409,8 @@ int cnss_wlfw_tme_patch_dnld_send_sync(struct cnss_plat_data *plat_priv,
 		    plat_priv->driver_state);
 
 	if (plat_priv->device_id != PEACH_DEVICE_ID &&
-	    plat_priv->device_id != FIG_DEVICE_ID)
+	    plat_priv->device_id != FIG_DEVICE_ID &&
+	    plat_priv->device_id != PLUM_DEVICE_ID)
 		return 0;
 
 	req = kzalloc(sizeof(*req), GFP_KERNEL);
@@ -1410,7 +1491,8 @@ int cnss_wlfw_tme_opt_file_dnld_send_sync(struct cnss_plat_data *plat_priv,
 
 	if (plat_priv->device_id != PEACH_DEVICE_ID &&
 	    plat_priv->device_id != FIG_DEVICE_ID &&
-	    plat_priv->device_id != COLOGNE_DEVICE_ID)
+	    plat_priv->device_id != COLOGNE_DEVICE_ID &&
+	    plat_priv->device_id != PLUM_DEVICE_ID)
 		return 0;
 
 	cnss_pr_dbg("Sending TME opt file information message, state: 0x%lx\n",
@@ -2254,7 +2336,9 @@ out:
 		cnss_pr_dbg("WLFW service is disconnected while sending mode off request\n");
 		ret = 0;
 	} else {
-		CNSS_QMI_ASSERT();
+		/* WLAN mode request failed — trigger RDDM to collect FW dump instead of BUG() */
+		cnss_pr_err("WLAN mode request failed, trigger FW assert for dump collection\n");
+		cnss_bus_force_fw_assert_hdlr(plat_priv);
 	}
 	kfree(req);
 	kfree(resp);
@@ -2319,7 +2403,8 @@ int cnss_wlfw_wlan_cfg_send_sync(struct cnss_plat_data *plat_priv,
 	    plat_priv->device_id != MANGO_DEVICE_ID &&
 	    plat_priv->device_id != PEACH_DEVICE_ID &&
 	    plat_priv->device_id != COLOGNE_DEVICE_ID &&
-	    plat_priv->device_id != FIG_DEVICE_ID) {
+	    plat_priv->device_id != FIG_DEVICE_ID &&
+	    plat_priv->device_id != PLUM_DEVICE_ID) {
 		if (plat_priv->device_id == QCN7605_DEVICE_ID &&
 		    config->num_shadow_reg_cfg) {
 			req->shadow_reg_valid = 1;

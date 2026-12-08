@@ -729,6 +729,9 @@ int wlfw_cal_report_req(struct icnss_priv *priv)
 	return 0;
 
 out:
+	kfree(resp);
+	kfree(req);
+
 	return ret;
 }
 

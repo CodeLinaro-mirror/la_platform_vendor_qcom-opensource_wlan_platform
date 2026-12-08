@@ -18,6 +18,7 @@
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
+#include <linux/version.h>
 #include <linux/debugfs.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
@@ -3857,14 +3858,14 @@ static void *icnss_create_ramdump_device(struct icnss_priv *priv, const char *de
 	int ret = 0;
 	struct icnss_ramdump_info *ramdump_info;
 
-	ramdump_info = kzalloc(sizeof(*ramdump_info), GFP_KERNEL);
-	if (!ramdump_info)
-		return ERR_PTR(-ENOMEM);
-
 	if (!dev_name) {
 		icnss_pr_err("%s: Invalid device name.\n", __func__);
 		return NULL;
 	}
+
+	ramdump_info = kzalloc(sizeof(*ramdump_info), GFP_KERNEL);
+	if (!ramdump_info)
+		return ERR_PTR(-ENOMEM);
 
 	snprintf(ramdump_info->name, ARRAY_SIZE(ramdump_info->name), "icnss_%s", dev_name);
 
@@ -4088,6 +4089,26 @@ static struct thermal_cooling_device_ops icnss_cooling_ops = {
 	.set_cur_state = icnss_tcdev_set_cur_state,
 };
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0))
+static struct thermal_cooling_device *
+icnss_thermal_cooling_device_register(
+		struct device_node *dev_node, const char *cdev_node_name,
+		struct icnss_thermal_cdev *icnss_tcdev)
+{
+	return thermal_of_cooling_device_register(dev_node, 0, cdev_node_name,
+						  icnss_tcdev, &icnss_cooling_ops);
+}
+#else
+static struct thermal_cooling_device *
+icnss_thermal_cooling_device_register(
+		struct device_node *dev_node, const char *cdev_node_name,
+		struct icnss_thermal_cdev *icnss_tcdev)
+{
+	return thermal_of_cooling_device_register(dev_node, cdev_node_name,
+						  icnss_tcdev, &icnss_cooling_ops);
+}
+#endif
+
 int icnss_thermal_cdev_register(struct device *dev, unsigned long max_state,
 			   int tcdev_id)
 {
@@ -4117,32 +4138,41 @@ int icnss_thermal_cdev_register(struct device *dev, unsigned long max_state,
 
 		if (!dev_node) {
 			icnss_pr_err("Failed to get cooling device node\n");
-			return -EINVAL;
+			ret = -EINVAL;
+			goto out;
 		}
 	}
 
 	icnss_pr_dbg("tcdev node->name=%s\n", dev_node->name);
 
 	if (of_find_property(dev_node, "#cooling-cells", NULL)) {
-		icnss_tcdev->tcdev = thermal_of_cooling_device_register(
-						dev_node,
-						cdev_node_name, icnss_tcdev,
-						&icnss_cooling_ops);
+		icnss_tcdev->tcdev = icnss_thermal_cooling_device_register(
+				dev_node, cdev_node_name, icnss_tcdev);
+
 		if (IS_ERR_OR_NULL(icnss_tcdev->tcdev)) {
 			ret = PTR_ERR(icnss_tcdev->tcdev);
 			icnss_pr_err("Cooling device register failed: %d, for cdev id %d\n",
 				     ret, icnss_tcdev->tcdev_id);
-		} else {
-			icnss_pr_dbg("Cooling device registered for cdev id %d",
-				     icnss_tcdev->tcdev_id);
-			list_add(&icnss_tcdev->tcdev_list,
-				 &priv->icnss_tcdev_list);
+			of_node_put(dev_node);
+			goto out;
 		}
+
+		icnss_pr_dbg("Cooling device registered for cdev id %d",
+			     icnss_tcdev->tcdev_id);
+		list_add(&icnss_tcdev->tcdev_list,
+			 &priv->icnss_tcdev_list);
 	} else {
 		icnss_pr_dbg("Cooling device registration not supported");
 		ret = -EOPNOTSUPP;
+		of_node_put(dev_node);
+		goto out;
 	}
 
+	of_node_put(dev_node);
+	return 0;
+
+out:
+	kfree(icnss_tcdev);
 	return ret;
 }
 EXPORT_SYMBOL(icnss_thermal_cdev_register);
@@ -5390,6 +5420,82 @@ int icnss_exit_power_save(struct device *dev)
 				ICNSS_SMP2P_OUT_POWER_SAVE);
 }
 EXPORT_SYMBOL(icnss_exit_power_save);
+
+int icnss_set_bmps(struct device *dev, bool disable)
+{
+	struct icnss_priv *priv = dev_get_drvdata(dev);
+	struct wlfw_bmps_ctrl_req_msg_v01 *req;
+	struct wlfw_bmps_ctrl_resp_msg_v01 *resp;
+	struct qmi_txn txn;
+	int ret;
+
+	if (!priv)
+		return -ENODEV;
+
+	if (test_bit(ICNSS_FW_DOWN, &priv->state))
+		return -EINVAL;
+
+	if (test_bit(ICNSS_PD_RESTART, &priv->state) ||
+	    !test_bit(ICNSS_MODE_ON, &priv->state))
+		return 0;
+
+	icnss_pr_dbg("Sending BMPS ctrl: disable=%d, state: 0x%lx\n",
+		     disable, priv->state);
+
+	req = kzalloc(sizeof(*req), GFP_KERNEL);
+	if (!req)
+		return -ENOMEM;
+
+	resp = kzalloc(sizeof(*resp), GFP_KERNEL);
+	if (!resp) {
+		kfree(req);
+		return -ENOMEM;
+	}
+
+	req->bmps_state = disable ? QMI_WLFW_BMPS_DISABLE_V01 :
+				    QMI_WLFW_BMPS_ENABLE_V01;
+
+	priv->stats.set_bmps_req++;
+
+	ret = qmi_txn_init(&priv->qmi, &txn,
+			   wlfw_bmps_ctrl_resp_msg_v01_ei, resp);
+	if (ret < 0) {
+		icnss_pr_err("Fail to init txn for BMPS ctrl: %d\n", ret);
+		goto out;
+	}
+
+	ret = qmi_send_request(&priv->qmi, NULL, &txn,
+			       QMI_WLFW_BMPS_CTRL_REQ_V01,
+			       WLFW_BMPS_CTRL_REQ_MSG_V01_MAX_MSG_LEN,
+			       wlfw_bmps_ctrl_req_msg_v01_ei, req);
+	if (ret < 0) {
+		qmi_txn_cancel(&txn);
+		icnss_pr_err("Fail to send BMPS ctrl req: %d\n", ret);
+		goto out;
+	}
+
+	ret = qmi_txn_wait(&txn, priv->ctrl_params.qmi_timeout);
+	if (ret < 0) {
+		icnss_pr_err("BMPS ctrl resp wait failed: %d\n", ret);
+		goto out;
+	}
+
+	if (resp->resp.result != QMI_RESULT_SUCCESS_V01) {
+		icnss_pr_err("BMPS ctrl req rejected: %d\n", resp->resp.error);
+		ret = -resp->resp.error;
+		goto out;
+	}
+
+	priv->stats.set_bmps_resp++;
+
+out:
+	if (ret)
+		priv->stats.set_bmps_err++;
+	kfree(resp);
+	kfree(req);
+	return ret;
+}
+EXPORT_SYMBOL(icnss_set_bmps);
 
 int icnss_prevent_l1(struct device *dev)
 {
