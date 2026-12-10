@@ -4827,6 +4827,11 @@ static void cnss_init_control_params(struct cnss_plat_data *plat_priv)
 	 * enabled by default
 	 */
 	plat_priv->adsp_pc_enabled = true;
+	/* WLAN recovery (SSR) default is set at build time; it can still
+	 * be changed at runtime via /sys/kernel/cnss/recovery.
+	 */
+	plat_priv->recovery_enabled =
+		IS_ENABLED(CONFIG_CNSS2_RECOVERY_DEFAULT_ENABLED);
 }
 
 static void cnss_get_pm_domain_info(struct cnss_plat_data *plat_priv)
